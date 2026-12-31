@@ -54,6 +54,13 @@ jobs:
               dec.unlink(); comp.unlink()
           fatp = work / "fat.img"; fatp.write_bytes(b"".join(old_raw)[:size])
 
+          def run(cmd):
+              r = subprocess.run(cmd, capture_output=True, text=True)
+              if r.returncode != 0:
+                  print("CMD FAIL", cmd, r.stdout, r.stderr, flush=True)
+                  raise SystemExit(1)
+              return r.stdout
+
           toml_path = "EFI/UniXNU/unixnu.toml"
           tf = work / "unixnu.toml"
           run(["mcopy", "-n", "-i", str(fatp), "::" + toml_path, str(tf)])
@@ -79,13 +86,6 @@ jobs:
               print("PATCHED TOML", extra, "args_len", len(m.group(1)) + len(extra), flush=True)
           else:
               print("TOML ALREADY PATCHED", flush=True)
-
-          def run(cmd):
-              r = subprocess.run(cmd, capture_output=True, text=True)
-              if r.returncode != 0:
-                  print("CMD FAIL", cmd, r.stdout, r.stderr, flush=True)
-                  raise SystemExit(1)
-              return r.stdout
 
           def pad(b):
               return b + bytes(-len(b) % 8)
