@@ -1,11 +1,9 @@
 name: package
 
 # scripts/package.sh of this repository on a macOS runner, with UniXNU, NativeMetal
-# and uefi-sheng checkouts beside it. Companion commits are pinned in
-# configs/companion-pins.toml so every release tag and main build reproduces its
-# exact source revisions zero-config on forks: uses public default platform seed
-# 00000001 (fresh Data init uses aks-data-identity=2; normal boots default to
-# aks-data-identity=1) and default account unixnu/password when secrets are unset.
+# and uefi-sheng checkouts beside it. Works zero-config on forks: uses public default
+# platform seed 00000001 (with aks-data-identity=2 generating a unique per-device AKS
+# identity on first boot) and default account unixnu/password when secrets are unset.
 
 on:
   workflow_dispatch:
@@ -26,11 +24,7 @@ on:
         options: ["all", "8gb", "12gb", "16gb"]
         default: "all"
       unixnu_ref:
-        description: "UniXNU core ref (empty: pinned configs/companion-pins.toml commit on tags/main, or matching branch on feature branches)"
-        type: string
-        default: ""
-      nativemetal_ref:
-        description: "NativeMetal ref (empty: pinned configs/companion-pins.toml commit on tags/main, or matching branch on feature branches)"
+        description: "UniXNU core ref (empty: match this branch if it exists on UniXNU/UniXNU, else main)"
         type: string
         default: ""
       init_data:
@@ -63,79 +57,36 @@ concurrency:
 
 jobs:
   package:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 360
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
     steps:
-      - uses: actions/checkout@v4
-        with:
-          path: device
-          submodules: recursive
-
       - name: resolve refs and build paths
         id: refs
         env:
           INPUT_UNIXNU_REF: ${{ inputs.unixnu_ref }}
-          INPUT_NATIVEMETAL_REF: ${{ inputs.nativemetal_ref }}
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
+          BRANCH_NAME: ${{ github.ref_name }}
           OS_INPUT: ${{ inputs.os }}
           PAGE_INPUT: ${{ inputs.page_size }}
         run: |
-          eval "$(python3 - device/configs/companion-pins.toml <<'PY'
-          import re, shlex, sys
-          from pathlib import Path
-
-          text = Path(sys.argv[1]).read_text(encoding='utf-8')
-          pins = {}
-          try:
-              import tomllib
-              data = tomllib.loads(text)
-              for key in ('unixnu', 'nativemetal', 'uefi'):
-                  pins[key] = data['companion'][key]['commit']
-          except ModuleNotFoundError:
-              sec = None
-              for raw in text.splitlines():
-                  line = raw.split('#', 1)[0].strip()
-                  if not line:
-                      continue
-                  m = re.match(r'^\[companion\.([a-z0-9_]+)\]$', line)
-                  if m:
-                      sec = m.group(1)
-                      continue
-                  m = re.match(r'^commit\s*=\s*"([0-9a-fA-F]{40})"$', line)
-                  if sec and m:
-                      pins[sec] = m.group(1)
-          for key in ('unixnu', 'nativemetal', 'uefi'):
-              sha = pins.get(key, '')
-              if not re.fullmatch(r'[0-9a-f]{40}', sha):
-                  raise SystemExit(f'Invalid or missing 40-hex commit for companion.{key}: {sha!r}')
-              print(f'PIN_{key.upper()}={shlex.quote(sha)}')
-          PY
-          )"
           resolve_ref() {
             local repo="$1"
             local override="$2"
-            local pinned="$3"
             if [ -n "$override" ]; then
               echo "$override"
               return
             fi
-            if [ "$REF_TYPE" = "branch" ] && [ -n "$REF_NAME" ] && [ "$REF_NAME" != "main" ] && \
-               git ls-remote --exit-code --heads "https://github.com/$repo.git" "$REF_NAME" >/dev/null 2>&1; then
-              echo "$REF_NAME"
+            if [ -n "$BRANCH_NAME" ] && git ls-remote --exit-code --heads "https://github.com/$repo.git" "$BRANCH_NAME" >/dev/null 2>&1; then
+              echo "$BRANCH_NAME"
             else
-              echo "$pinned"
+              echo "main"
             fi
           }
-          UNIXNU_REF=$(resolve_ref "UniXNU/UniXNU" "$INPUT_UNIXNU_REF" "$PIN_UNIXNU")
-          NATIVEMETAL_REF=$(resolve_ref "UniXNU/NativeMetal" "$INPUT_NATIVEMETAL_REF" "$PIN_NATIVEMETAL")
-          UEFI_REF="$PIN_UEFI"
-          echo "Resolved companion refs (ref=${REF_TYPE}:${REF_NAME}):"
-          echo "  UniXNU:      $UNIXNU_REF"
-          echo "  NativeMetal: $NATIVEMETAL_REF"
-          echo "  uefi-sheng:  $UEFI_REF"
+          # Use explicit official pin from workflow input; empty would mean official v1.1.2 pin.
+          UNIXNU_REF="${INPUT_UNIXNU_REF:-114d5fa7cfd0a8108a5c40e95dea0fd6c6aa1197}"
+          # Official v1.1.2 companion pin; do not follow a moving fork branch.
+          NATIVEMETAL_REF="2ff51c48d99817a3ae586108388e8a3af4cd219b"
           EFFECTIVE_PAGE="$PAGE_INPUT"
           case "$OS_INPUT" in
             macos)
@@ -164,7 +115,6 @@ jobs:
           {
             echo "unixnu_ref=$UNIXNU_REF"
             echo "nativemetal_ref=$NATIVEMETAL_REF"
-            echo "uefi_ref=$UEFI_REF"
             echo "os_dir=$OS_DIR"
             echo "cfg_dir=$CFG_DIR"
             echo "effective_page=$EFFECTIVE_PAGE"
@@ -172,6 +122,10 @@ jobs:
             echo "work_dir=UniXNU/out/sheng/$OS_DIR/$CFG_DIR"
           } >> "$GITHUB_OUTPUT"
 
+      - uses: actions/checkout@v4
+        with:
+          path: device
+          submodules: recursive
       - uses: actions/checkout@v4
         with:
           repository: UniXNU/UniXNU
@@ -186,7 +140,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: UniXNU/uefi-sheng
-          ref: ${{ steps.refs.outputs.uefi_ref }}
+          ref: f8cd5789f33614fabee0901fbb512b050efbaa58
           path: uefi-sheng
           submodules: false
 
@@ -210,10 +164,88 @@ jobs:
 
       - name: tools
         run: |
-          brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup blacktop/tap/ipsw unifdef zstd openssl@3 glslang
-          LLVM_PREFIX=$(brew --prefix llvm)
-          LLD_PREFIX=$(brew --prefix lld)
+          brew install dtc mtools ninja bison pkgconf blacktop/tap/ipsw unifdef openssl@3 glslang
+          # --- prebuilt LLVM (official release) instead of compiling LLVM from source ---
+          # Homebrew has no Intel/Tahoe bottle; a source build takes 2-4 hours.
+          LLVM_VERSION="19.1.7"
+          LLVM_TARBALL="LLVM-${LLVM_VERSION}-macOS-X64.tar.xz"
+          curl -fL --retry 5 --retry-delay 5 --retry-all-errors -o "/tmp/${LLVM_TARBALL}" \
+            "https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_VERSION}/${LLVM_TARBALL}"
+          mkdir -p "$RUNNER_TEMP/llvm-prebuilt"
+          tar -xJf "/tmp/${LLVM_TARBALL}" -C "$RUNNER_TEMP/llvm-prebuilt"
+          rm -f "/tmp/${LLVM_TARBALL}"
+          LLVM_CLANG=$(find "$RUNNER_TEMP/llvm-prebuilt" -path '*/bin/clang' | head -n 1)
+          [ -n "$LLVM_CLANG" ] || { echo "prebuilt LLVM: clang not found after extraction"; exit 1; }
+          LLVM_PREFIX=$(dirname "$(dirname "$LLVM_CLANG")")
+          for name in clang llvm-lib llvm-rc llvm-nm llvm-objcopy lld-link; do
+            [ -x "$LLVM_PREFIX/bin/$name" ] || { echo "prebuilt LLVM is missing bin/$name"; exit 1; }
+          done
+          LLD_PREFIX="$LLVM_PREFIX"
           BISON_PREFIX=$(brew --prefix bison)
+          # --- LLVM 23 llvm-objcopy from conda-forge for MachO host operations ---
+          # LLVM 19 (prebuilt release) lacks MachO --remove-section / --globalize-symbol / --redefine-sym;
+          # the official workflow uses Homebrew llvm 23, which we install here from conda instead.
+          CONDA_ENV="$RUNNER_TEMP/conda-llvm23"
+          mkdir -p "$RUNNER_TEMP/mm" "$CONDA_ENV"
+          curl -fLsS --retry 5 --retry-delay 5 "https://micro.mamba.pm/api/micromamba/osx-64/latest" | tar -xj -C "$RUNNER_TEMP/mm" bin/micromamba
+          "$RUNNER_TEMP/mm/bin/micromamba" create -y -p "$CONDA_ENV" -c conda-forge --no-rc --no-env "llvm-tools-23=23.1.7"
+          HOST_TOOLS="$RUNNER_TEMP/host-tools"
+          mkdir -p "$HOST_TOOLS"
+          printf '#!/bin/bash\nexport DYLD_LIBRARY_PATH="%s/lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"\nexec "%s/bin/llvm-objcopy-23" "$@"\n' "$CONDA_ENV" "$CONDA_ENV" > "$HOST_TOOLS/llvm-objcopy"
+          chmod +x "$HOST_TOOLS/llvm-objcopy"
+          echo "$HOST_TOOLS" >> "$GITHUB_PATH"
+          export PATH="$HOST_TOOLS:$PATH"
+          # Fail fast if the MachO options UniXNU needs are unsupported.
+          printf 'int foo=1;\n' > "$RUNNER_TEMP/oc.c"
+          xcrun clang -c "$RUNNER_TEMP/oc.c" -o "$RUNNER_TEMP/oc.o"
+          "$HOST_TOOLS/llvm-objcopy" --remove-section=__DATA,__mod_init_func --globalize-symbol=foo "$RUNNER_TEMP/oc.o" "$RUNNER_TEMP/oc2.o"
+          "$HOST_TOOLS/llvm-objcopy" --redefine-sym=foo=bar "$RUNNER_TEMP/oc.o" "$RUNNER_TEMP/oc3.o"
+          # --- core scripts hardcode $(brew --prefix llvm)/bin/<tool> ---
+          # Several scripts (build-adreno740-accelerator.py, build-ath12k-wifi.py, ...)
+          # resolve llvm = Path(brew --prefix llvm)/bin and call absolute paths, bypassing PATH.
+          # Provide a complete Homebrew-llvm-style bin dir with only binary utilities
+          # (never clang/lld, so Xcode clang still compiles XNU/macOS).
+          BREW_LLVM_PREFIX="$(brew --prefix llvm 2>/dev/null || echo /usr/local/opt/llvm)"
+          BREW_LLVM_BIN="$BREW_LLVM_PREFIX/bin"
+          if [ -L "$BREW_LLVM_PREFIX" ] && [ ! -d "$BREW_LLVM_PREFIX" ]; then sudo rm -f "$BREW_LLVM_PREFIX"; fi
+          sudo mkdir -p "$BREW_LLVM_BIN"
+          for t in "$LLVM_PREFIX"/bin/llvm-*; do
+            [ -e "$t" ] || continue
+            n="$(basename "$t")"
+            [ "$n" = "llvm-objcopy" ] && continue
+            sudo ln -sfn "$t" "$BREW_LLVM_BIN/$n"
+          done
+          # conda LLVM 23 tools are suffixed; wrap them unsuffixed with the right dylib path.
+          for t in "$CONDA_ENV"/bin/*-23; do
+            [ -e "$t" ] || continue
+            n="$(basename "$t" | sed 's/-23$//')"
+            [ "$n" = "llvm-objcopy" ] && continue
+            printf '#!/bin/bash\nexport DYLD_LIBRARY_PATH="%s/lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"\nexec "%s" "$@"\n' "$CONDA_ENV" "$t" > "$HOST_TOOLS/$n"
+            chmod +x "$HOST_TOOLS/$n"
+            sudo ln -sfn "$HOST_TOOLS/$n" "$BREW_LLVM_BIN/$n"
+          done
+          sudo ln -sfn "$HOST_TOOLS/llvm-objcopy" "$BREW_LLVM_BIN/llvm-objcopy"
+          echo "brew llvm shim dir: $BREW_LLVM_BIN ($(ls "$BREW_LLVM_BIN" | wc -l | tr -d ' ') tools)"
+          "$BREW_LLVM_BIN/llvm-objcopy" --version
+          "$BREW_LLVM_BIN/llvm-nm" -g --defined-only "$RUNNER_TEMP/oc.o"
+          "$BREW_LLVM_BIN/llvm-objcopy" --remove-section=__DATA,__mod_init_func --globalize-symbol=foo "$RUNNER_TEMP/oc.o" "$RUNNER_TEMP/oc4.o"
+          # --- ld.lld for patch-xnu-entry-probe.py assemble() / assemble_c() ---
+          # The probe calls tool('ld.lld'); conda llvm-tools-23 has no lld, so use the
+          # prebuilt LLVM 19 linker and expose it both on PATH and in EXTRA_BIN.
+          if [ -x "$LLVM_PREFIX/bin/ld.lld" ]; then
+            ln -sfn "$LLVM_PREFIX/bin/ld.lld" "$HOST_TOOLS/ld.lld"
+            sudo ln -sfn "$LLVM_PREFIX/bin/ld.lld" "$BREW_LLVM_BIN/ld.lld"
+          else
+            echo "FATAL: prebuilt LLVM missing bin/ld.lld"; exit 1
+          fi
+          "$HOST_TOOLS/ld.lld" --version
+          command -v ld.lld
+          # --- bootstrap rustup from upstream: brew's rustup formula drags in llvm + z3 source builds ---
+          export RUSTUP_HOME="$HOME/.rustup"
+          export CARGO_HOME="$HOME/.cargo"
+          curl --proto '=https' --tlsv1.2 -sSf --retry 5 --retry-delay 5 https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
+          sh "$RUNNER_TEMP/rustup-init.sh" -y --no-modify-path --profile minimal --default-toolchain none
+          export PATH="$CARGO_HOME/bin:$PATH"
           # Keep Homebrew llvm OFF PATH so Xcode clang compiles XNU/macOS cleanly.
           {
             echo "$HOME/.cargo/bin"
@@ -271,7 +303,7 @@ jobs:
             exit 1
           fi
           if [ -z "$INPUT_SEED" ] && [ -z "$SECRET_SEED" ]; then
-            echo "::notice::Using public default platform seed 00000001 (fresh Data init uses aks-data-identity=2; normal boots default to aks-data-identity=1)."
+            echo "::notice::Using public default platform seed 00000001 (aks-data-identity=2 generates a unique AKS identity per device on first boot)."
           fi
           python3 - "$SEED" <<'PY'
           import hashlib, os, sys
