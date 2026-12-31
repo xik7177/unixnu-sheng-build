@@ -1,0 +1,155 @@
+name: repack-clean-init
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: "Clean official v1.1.2 images run id (must contain images-macos-16k-all)"
+        required: true
+permissions:
+  actions: read
+  contents: read
+jobs:
+  repack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dsh-dual-oclike
+      - name: Tools (mtools + TianoCompress)
+        run: |
+          set -e
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mtools
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/tianocore/edk2 /tmp/edk2
+          cd /tmp/edk2
+          git sparse-checkout set BaseTools/Source/C MdePkg/Include
+          make -C BaseTools/Source/C -j4 TianoCompress || true
+          find /tmp/edk2 -name 'TianoCompress' -type f
+      - name: Download clean official images
+        uses: actions/download-artifact@v4
+        with:
+          name: images-macos-16k-all
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+          path: input
+      - name: Patch only boot args for one-shot official-style fresh initialization
+        run: |
+          set -e
+          TIANO=$(find /tmp/edk2 -name 'TianoCompress' -type f | head -1)
+          test -n "$TIANO"
+          python3 - "$TIANO" <<'PYEOF'
+          import glob, hashlib, os, re, struct, subprocess, sys, tempfile
+          from pathlib import Path as P
+          sys.path.insert(0, ".")
+          import repack_boot as rb
+
+          tiano = sys.argv[1]
+          src = glob.glob("input/boot/boot-12gb.img")[0]
+          raw_bytes = P(src).read_bytes()
+          combined, tree, header, start = rb.unpack_boot(raw_bytes)
+          off, size, chunk, count, table = rb.locate_packed(combined)
+          packed = combined[off:]
+
+          work = P(tempfile.mkdtemp(prefix="cleaninit_"))
+          old_blobs, old_raw = [], []
+          for i, (rel, length) in enumerate(table):
+              blob = packed[rel:rel + length]
+              old_blobs.append(blob)
+              comp = work / f"old{i}.comp"; dec = work / f"old{i}.bin"
+              comp.write_bytes(blob)
+              rb.tiano(tiano, "-d", comp, dec)
+              old_raw.append(dec.read_bytes())
+              dec.unlink(); comp.unlink()
+          fat = b"".join(old_raw)[:size]
+          fatp = work / "fat.img"
+          fatp.write_bytes(fat)
+
+          def run(cmd):
+              r = subprocess.run(cmd, capture_output=True, text=True)
+              if r.returncode != 0:
+                  print("CMD FAIL", cmd, r.stdout, r.stderr, flush=True)
+                  raise SystemExit(1)
+              return r.stdout
+
+          listing = run(["mdir", "-/", "-b", "-i", str(fatp), "::/"])
+          def norm(x):
+              x = x.strip().replace("\\", "/")
+              return x[3:] if x.startswith("::/") else (x[1:] if x.startswith("/") else x)
+          tomls = [norm(l) for l in listing.splitlines() if norm(l).lower().endswith(".toml")]
+          print("tomls:", tomls, flush=True)
+
+          patched = 0
+          for t in tomls:
+              p = work / ("x_" + os.path.basename(t))
+              run(["mcopy", "-n", "-i", str(fatp), "::" + t, str(p)])
+              txt = p.read_bytes().decode("utf-8")
+              out_lines = []
+              for line in txt.splitlines(keepends=True):
+                  if "aks-sls=3" in line and "args" in line:
+                      m = re.search(r'args\s*=\s*"([^"]*)"', line)
+                      if not m:
+                          raise SystemExit("no args in " + t)
+                      args = m.group(1)
+                      toks = [x for x in args.split() if not x.startswith("data-reset=") and not x.startswith("aks-data-identity=")]
+                      if "aks-sls=3" not in toks:
+                          raise SystemExit("unexpected base args: missing aks-sls=3")
+                      if "aks-keybag=1" not in toks:
+                          raise SystemExit("clean official keybag arg missing")
+                      i = toks.index("aks-sls=3") + 1
+                      toks[i:i] = ["aks-data-identity=2"]
+                      # Official UEFI install confirmation appends data-reset=1 and aks-data-identity=2.
+                      # Here we put the same effective fresh-initialization flags on the default RAM-boot command line.
+                      toks.append("data-reset=1")
+                      new_args = " ".join(toks)
+                      if len(new_args.encode()) >= 999:
+                          raise SystemExit("args too long: " + str(len(new_args.encode())))
+                      line = line[:m.start(1)] + new_args + line[m.end(1):]
+                      print("patched", t, "args bytes", len(new_args.encode()), new_args, flush=True)
+                      patched += 1
+                  out_lines.append(line)
+              np = work / ("n_" + os.path.basename(t))
+              np.write_text("".join(out_lines), encoding="utf-8")
+              run(["mcopy", "-o", "-i", str(fatp), str(np), "::" + t])
+              p.unlink(); np.unlink()
+          if patched < 1:
+              raise SystemExit("nothing patched")
+          print("patched args lines:", patched, flush=True)
+          fat = fatp.read_bytes()
+          new_raw = [fat[i * chunk:min((i + 1) * chunk, size)] for i in range(count)]
+          new_packed = bytearray(rb.HEADER.pack(rb.MAGIC, size, chunk, count) + bytes(rb.ENTRY.size * count))
+          entries = []
+          for i in range(count):
+              if new_raw[i] == old_raw[i]:
+                  blob = old_blobs[i]
+              else:
+                  rf = work / f"new{i}.bin"; cf = work / f"new{i}.comp"
+                  rf.write_bytes(new_raw[i]); rb.tiano(tiano, "-e", rf, cf)
+                  blob = cf.read_bytes()
+                  print("recompressed chunk", i, len(old_blobs[i]), "->", len(blob), flush=True)
+                  rf.unlink(); cf.unlink()
+              entries.append((len(new_packed), len(blob)))
+              new_packed += blob + bytes(-len(new_packed) % 8)
+          for i, (o, l) in enumerate(entries):
+              rb.ENTRY.pack_into(new_packed, rb.HEADER.size + rb.ENTRY.size * i, o, l)
+          new_packed += bytes((-len(new_packed)) & 0xfff)
+          new_combined = bytearray(combined[:off] + bytes(new_packed))
+          if new_combined[56:60] == b"ARM\x64":
+              struct.pack_into("<Q", new_combined, 0x10, len(new_combined))
+          kernel = __import__("gzip").compress(bytes(new_combined), mtime=0) + tree
+          hdr = bytearray(header)
+          struct.pack_into("<I", hdr, 8, len(kernel))
+          image = bytearray(hdr) + kernel
+          image += bytes(-len(image) % 4096)
+          if len(image) < len(raw_bytes):
+              image += bytes(len(raw_bytes) - len(image))
+          image = bytes(image)
+          outp = P("out"); outp.mkdir(exist_ok=True)
+          dst = outp / "boot-clean-init-12gb.img"
+          dst.write_bytes(image)
+          print("WROTE", dst, len(image), "sha256", hashlib.sha256(image).hexdigest(), flush=True)
+          PYEOF
+          ls -l out; sha256sum out/*.img
+      - uses: actions/upload-artifact@v4
+        with:
+          name: boot-clean-init-12gb
+          path: out/*.img
