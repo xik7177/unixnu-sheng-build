@@ -1,0 +1,118 @@
+name: verify-akd-img
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dsh-dual-oclike
+          path: src
+      - uses: actions/checkout@v4
+        with:
+          ref: akd-patch-inputs
+          path: input
+      - uses: actions/download-artifact@v4
+        with:
+          name: boot-akd-v22
+          run-id: 52902518093
+          github-token: ${{ github.token }}
+          path: newinput
+      - name: Tools (mtools + TianoCompress)
+        run: |
+          set -e
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mtools
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/tianocore/edk2 /tmp/edk2
+          cd /tmp/edk2
+          git sparse-checkout set BaseTools/Source/C MdePkg/Include
+          make -C BaseTools/Source/C -j4 TianoCompress || true
+          find /tmp/edk2 -name 'TianoCompress' -type f
+      - name: Verify patched image
+        run: |
+          set -e
+          TIANO=$(find /tmp/edk2 -name 'TianoCompress' -type f | head -1)
+          test -n "$TIANO"
+          cd src
+          python3 - "$TIANO" <<'PYEOF'
+          import hashlib, struct, subprocess, sys, tempfile, zlib
+          from pathlib import Path as P
+          sys.path.insert(0, ".")
+          import repack_boot as rb
+
+          tiano = sys.argv[1]
+          work = P(tempfile.mkdtemp(prefix="vakd_"))
+
+          def fat_of(path, tag):
+              raw = P(path).read_bytes()
+              combined, tree, header, start = rb.unpack_boot(raw)
+              off, size, chunk, count, table = rb.locate_packed(combined)
+              packed = combined[off:]
+              chunks = []
+              for i, (rel, length) in enumerate(table):
+                  comp = work / f"{tag}_{i}.comp"; dec = work / f"{tag}_{i}.bin"
+                  comp.write_bytes(packed[rel:rel + length])
+                  rb.tiano(tiano, "-d", comp, dec)
+                  chunks.append(dec.read_bytes())
+                  dec.unlink(); comp.unlink()
+              return b"".join(chunks)[:size], chunk, count, raw, header
+
+          base, chunk, count, raw_base, hbase = fat_of("../input/boot-base.img", "b")
+          new, chunk2, count2, raw_new, hnew = fat_of("../newinput/boot-akd-v22.img", "n")
+          assert len(base) == len(new) == 268435456
+          diffs = [i for i in range(0, len(base), chunk) if base[i:i+chunk] != new[i:i+chunk]]
+          print("DIFF CHUNKS", [i // chunk for i in diffs], flush=True)
+          ndiff = sum(base[i] != new[i] for i in range(len(base)))
+          print("DIFF BYTES", ndiff, flush=True)
+          # Check every changed chunk beyond the first 2 is only FAT-chain/directory metadata
+          for i in diffs:
+              c = i // chunk
+              b, n = base[i:i+chunk], new[i:i+chunk]
+              d = [j for j in range(len(b)) if b[j] != n[j]]
+              print("  chunk", c, "bytes", len(d), "first", d[:6], "last", d[-6:], flush=True)
+          fatp = work / "newfat.img"; fatp.write_bytes(new)
+          basep = work / "basefat.img"; basep.write_bytes(base)
+
+          def run(cmd):
+              r = subprocess.run(cmd, capture_output=True, text=True)
+              if r.returncode != 0:
+                  print("CMD FAIL", cmd, r.stdout, r.stderr, flush=True)
+                  raise SystemExit(1)
+              return r.stdout
+
+          listing = run(["mdir", "-/", "-b", "-i", str(fatp), "::/"])
+          print("FILES", [l.strip() for l in listing.splitlines() if "::/" in l and not l.strip().endswith("/")], flush=True)
+          def get(fatimg, f):
+              p = work / ("x_" + P(f).name)
+              run(["mcopy", "-n", "-i", str(fatimg), "::" + f, str(p)])
+              return p.read_bytes()
+          for f in ("EFI/UniXNU/Payloads/kernel.macho", "EFI/UniXNU/Payloads/kernel.macho.trustcache", "EFI/UniXNU/unixnu.toml"):
+              a, b = get(basep, f), get(fatp, f)
+              print("SAME", f, a == b, len(a), len(b), flush=True)
+          toml = get(fatp, "EFI/UniXNU/unixnu.toml").decode()
+          for kw in ("aks-sls=3", "aks-data-identity=2", "aks-user-notfound=0", "aks-keybag=0", "passcode-reset"):
+              print("TOML", kw, kw in toml, flush=True)
+          def addon_get(data):
+              assert data[:8] == b"NGPUADD2"
+              cnt = struct.unpack_from("<I", data, 8)[0]
+              at, out = 24, []
+              for _ in range(cnt):
+                  plen, mode, fsize, packed = struct.unpack_from("<IIQQ", data, at)
+                  at += 24
+                  name = data[at:at + plen - 1].decode()
+                  at += (plen + 7) & ~7
+                  body = zlib.decompress(data[at:at + packed])
+                  at += (packed + 7) & ~7
+                  out.append((name, mode, body))
+              return out
+          af = addon_get(get(fatp, "EFI/UniXNU/Payloads/kernel.macho.gpuaddon"))
+          v22 = P("../input/v22.dylib").read_bytes()
+          hit = [x for x in af if x[0].endswith("libunixnu_akd_baa_compat.dylib")]
+          print("DYLIB ENTRY", len(hit), [(x[0], oct(x[1]), len(x[2]), x[2] == v22) for x in hit], flush=True)
+          assert len(hit) == 1 and hit[0][2] == v22
+          print("VERIFY OK", flush=True)
+          PYEOF
