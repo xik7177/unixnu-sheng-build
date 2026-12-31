@@ -85,24 +85,9 @@ jobs:
               raise SystemExit("no CodeDirectory")
 
           listing = run(["mdir", "-/", "-b", "-i", str(fatp), "::/"])
-          print("FAT listing (filtered):", flush=True)
+          print("FAT listing (ALL):", flush=True)
           for l in listing.splitlines():
-              s = l.strip().replace("\\", "/")
-              if any(k in s.lower() for k in ("dylib", "trust", "cache", "lib/")):
-                  print("  ", s[:180], flush=True)
-
-          target = "/usr/lib/libunixnu_akd_baa_compat.dylib"
-          oldp = work / "old.dylib"
-          run(["mcopy", "-n", "-i", str(fatp), "::" + target, str(oldp)])
-          old = oldp.read_bytes()
-          new = P("../input/v22.dylib").read_bytes()
-          oldhash, oldcd = cdhash(old)
-          newhash, newcd = cdhash(new)
-          print("OLD dylib", len(old), "sha256", hashlib.sha256(old).hexdigest(), "cdhash", oldhash, flush=True)
-          print("NEW dylib", len(new), "sha256", hashlib.sha256(new).hexdigest(), "cdhash", newhash, flush=True)
-          assert oldcd != newcd
-
-          # Update any static trustcache entry holding the old CDHash.
+              print("  ", l.strip()[:200], flush=True)
           files = []
           for l in listing.splitlines():
               s = l.strip().replace("\\", "/")
@@ -112,6 +97,21 @@ jobs:
                   s = s[1:]
               if s and not s.endswith("/"):
                   files.append(s)
+          new = P("../input/v22.dylib").read_bytes()
+          newhash, newcd = cdhash(new)
+          print("NEW dylib", len(new), "sha256", hashlib.sha256(new).hexdigest(), "cdhash", newhash, flush=True)
+          for f in files:
+              tmp = work / ("probe_" + os.path.basename(f))
+              try:
+                  run(["mcopy", "-n", "-i", str(fatp), "::" + f, str(tmp)])
+              except SystemExit:
+                  continue
+              data = tmp.read_bytes()
+              hits = [k for k in (b"libunixnu_akd_baa_compat", b"akd-baa-compat") if k in data]
+              if hits or newcd in data or "trustcache" in f.lower() or "addon" in f.lower() or "compat" in f.lower():
+                  print("PROBE", f, "size", len(data), "hits", hits, "newcd", newcd in data, "sha256", hashlib.sha256(data).hexdigest()[:16], flush=True)
+              tmp.unlink()
+          raise SystemExit(0)
           tc_hits = 0
           for f in files:
               if f == target.lstrip("/"):
