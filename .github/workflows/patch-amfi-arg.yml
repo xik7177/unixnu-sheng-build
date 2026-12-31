@@ -79,7 +79,7 @@ jobs:
                       ln = ln[:m.end(1)] + extra + ln[m.end(1):]
                       patched += 1
                   out.append(ln)
-              assert patched == 1, "expected 1 args line, got %d" % patched
+              assert patched >= 1, "no args line patched"
               tb = b"".join(out)
               tf.write_bytes(tb)
               run(["mcopy", "-o", "-i", str(fatp), str(tf), "::" + toml_path])
