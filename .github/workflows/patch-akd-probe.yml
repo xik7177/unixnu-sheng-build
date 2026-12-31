@@ -1,0 +1,111 @@
+name: patch-akd-probe
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dsh-dual-oclike
+          path: src
+      - uses: actions/checkout@v4
+        with:
+          ref: akd-patch-inputs
+          path: input
+      - name: Tools (mtools + TianoCompress)
+        run: |
+          set -e
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mtools
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/tianocore/edk2 /tmp/edk2
+          cd /tmp/edk2
+          git sparse-checkout set BaseTools/Source/C MdePkg/Include
+          make -C BaseTools/Source/C -j4 TianoCompress || true
+          find /tmp/edk2 -name 'TianoCompress' -type f
+      - name: Probe FAT payloads
+        run: |
+          set -e
+          TIANO=$(find /tmp/edk2 -name 'TianoCompress' -type f | head -1)
+          test -n "$TIANO"
+          cd src
+          python3 - "$TIANO" <<'PYEOF'
+          import hashlib, os, struct, subprocess, sys, tempfile
+          from pathlib import Path as P
+          sys.path.insert(0, ".")
+          import repack_boot as rb
+
+          tiano = sys.argv[1]
+          raw_bytes = P("../input/boot-base.img").read_bytes()
+          combined, tree, header, start = rb.unpack_boot(raw_bytes)
+          off, size, chunk, count, table = rb.locate_packed(combined)
+          packed = combined[off:]
+          work = P(tempfile.mkdtemp(prefix="akdp_"))
+          old_raw = []
+          for i, (rel, length) in enumerate(table):
+              comp = work / f"old{i}.comp"; dec = work / f"old{i}.bin"
+              comp.write_bytes(packed[rel:rel + length])
+              rb.tiano(tiano, "-d", comp, dec)
+              old_raw.append(dec.read_bytes())
+              dec.unlink(); comp.unlink()
+          fatp = work / "fat.img"; fatp.write_bytes(b"".join(old_raw)[:size])
+
+          def run(cmd):
+              r = subprocess.run(cmd, capture_output=True, text=True)
+              if r.returncode != 0:
+                  print("CMD FAIL", cmd, r.stdout, r.stderr, flush=True)
+                  raise SystemExit(1)
+              return r.stdout
+
+          def cdhash(data):
+              assert data[:4] == b"\xcf\xfa\xed\xfe", "not a thin Mach-O"
+              ncmds = struct.unpack_from("<I", data, 16)[0]
+              off = 32
+              cs = None
+              for _ in range(ncmds):
+                  cmd, cmdsize = struct.unpack_from("<II", data, off)
+                  if cmd == 0x1d:
+                      cs = struct.unpack_from("<I", data, off + 8)[0]
+                      break
+                  off += cmdsize
+              assert cs is not None, "no LC_CODE_SIGNATURE"
+              assert data[cs:cs+4] == b"\xfa\xde\x0c\xc0", "no CSMAGIC_EMBEDDED_SIGNATURE"
+              nblob = struct.unpack_from(">I", data, cs + 4)[0]
+              for i in range(nblob):
+                  typ, boff = struct.unpack_from(">II", data, cs + 8 + i * 8)
+                  if typ == 0:
+                      return hashlib.sha256(data[cs + boff:]).hexdigest(), hashlib.sha256(data[cs + boff:]).digest()
+              raise SystemExit("no CodeDirectory")
+
+          new = P("../input/v22.dylib").read_bytes()
+          newhash, newcd = cdhash(new)
+          print("NEW dylib", len(new), "sha256", hashlib.sha256(new).hexdigest(), "cdhash", newhash, flush=True)
+
+          listing = run(["mdir", "-/", "-b", "-i", str(fatp), "::/"])
+          files = []
+          for l in listing.splitlines():
+              s = l.strip().replace("\\", "/")
+              if s.startswith("::/"): s = s[3:]
+              elif s.startswith("/"): s = s[1:]
+              if s and not s.endswith("/"): files.append(s)
+          for f in files:
+              tmp = work / ("probe_" + os.path.basename(f))
+              run(["mcopy", "-n", "-i", str(fatp), "::" + f, str(tmp)])
+              data = tmp.read_bytes()
+              print("FILE", f, "size", len(data), "sha256", hashlib.sha256(data).hexdigest()[:16], flush=True)
+              print("  HEAD", data[:96].hex(), flush=True)
+              for kw in (b"libunixnu_akd_baa_compat", b"akd-baa-compat", b"installed BAA",
+                         b"\xcf\xfa\xed\xfe", newcd):
+                  idxs = []
+                  pos = 0
+                  while True:
+                      i = data.find(kw, pos)
+                      if i < 0 or len(idxs) >= 8: break
+                      idxs.append(i); pos = i + 1
+                  if idxs: print("  HIT", kw[:28], idxs, flush=True)
+              if "crypto-hmac" in f or "trustcache" in f:
+                  print("  TEXT", repr(data[:400]), flush=True)
+              tmp.unlink()
+          PYEOF
