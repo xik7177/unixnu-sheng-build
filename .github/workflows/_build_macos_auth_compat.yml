@@ -176,11 +176,11 @@ jobs:
           ac = ROOT / "ios_auth_compat.m"
           asrc = ac.read_text()
           old_rinfo = '''                        if ([k isEqualToString:@"X-Apple-I-MD-RINFO"] && [mCpd[k] isKindOfClass:[NSNumber class]]) {
-                            uint64_t rv = rw_anisette_parse_rinfo([(NSString *)v UTF8String]);
-                            unixnu_dict_set_ci(mCpd, k, @(rv));
-                        } else {
-                            unixnu_dict_set_ci(mCpd, k, v);
-                        }'''
+                                      uint64_t rv = rw_anisette_parse_rinfo([(NSString *)v UTF8String]);
+                                      unixnu_dict_set_ci(mCpd, k, @(rv));
+                                  } else {
+                                      unixnu_dict_set_ci(mCpd, k, v);
+                                  }'''
           assert old_rinfo in asrc, "cpd rinfo block not found"
           asrc = asrc.replace(old_rinfo,
               '                        if ([k isEqualToString:@"X-Apple-I-MD-RINFO"]) { continue; }\n'
