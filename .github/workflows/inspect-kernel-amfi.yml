@@ -60,6 +60,7 @@ jobs:
               return r.stdout
 
           kfile = work / "kernel.macho"; tcfile = work / "tc.bin"
+          P("tc.bin").write_bytes(tc)
           run(["mcopy", "-n", "-i", str(fatp), "::EFI/UniXNU/Payloads/kernel.macho", str(kfile)])
           run(["mcopy", "-n", "-i", str(fatp), "::EFI/UniXNU/Payloads/kernel.macho.trustcache", str(tcfile)])
           k = kfile.read_bytes(); tc = tcfile.read_bytes()
@@ -107,5 +108,6 @@ jobs:
                         "cd256", s256.hex(), "cd20", s1.hex(), "cdlen", cdlen, flush=True)
                   print("  TC_HITS cd256", tc.count(s256), "cd20", tc.count(s1), "cd20_trunc", tc.count(s256[:20]), flush=True)
           PYEOF
-      - name: Save log
-        run: echo "inspection complete"
+      - uses: actions/upload-artifact@v4
+        with:/n          name: tc-bin
+          path: tc.bin
