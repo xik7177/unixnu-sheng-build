@@ -36,6 +36,27 @@ static void dump_response(id dataTask, NSData *data) {
     if (resp == nil || resp.statusCode < 400) return;
 
     NSString *url = resp.URL.absoluteString ?: @"(null)";
+    // Dump request headers for GSA endpoints so we can audit identity fields.
+    @try {
+        id req = nil;
+        if ([dataTask respondsToSelector:@selector(currentRequest)]) {
+            req = ((id (*)(id, SEL))objc_msgSend)(dataTask, @selector(currentRequest));
+        }
+        if (req == nil && [dataTask respondsToSelector:@selector(originalRequest)]) {
+            req = ((id (*)(id, SEL))objc_msgSend)(dataTask, @selector(originalRequest));
+        }
+        if ([req isKindOfClass:[NSURLRequest class]]) {
+            NSDictionary *hdrs = [(NSURLRequest *)req allHTTPHeaderFields];
+            if ([hdrs isKindOfClass:[NSDictionary class]] && hdrs.count > 0) {
+                NSData *hj = [NSJSONSerialization dataWithJSONObject:hdrs options:0 error:nil];
+                if (hj != nil) {
+                    NSString *hs = [[NSString alloc] initWithData:hj encoding:NSUTF8StringEncoding];
+                    os_log_error(g_httpLog, "REQHDR %{public}ld %{public}@ %{public}@",
+                                 (long)resp.statusCode, url, hs);
+                }
+            }
+        }
+    } @catch (id e) { (void)e; }
     NSData *body = data;
     const unsigned char *p = (const unsigned char *)body.bytes;
     size_t n = body.length;
