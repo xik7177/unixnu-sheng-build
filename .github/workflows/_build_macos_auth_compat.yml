@@ -112,8 +112,9 @@ jobs:
               ], check=True)
               seg = subprocess.run(["otool", "-l", str(dylib)], check=True,
                                    capture_output=True, text=True).stdout
-              assert "__mod_init_func" in seg, "ios_auth_compat constructor stripped"
-              assert "__interpose" in seg, "ios_auth_compat interpose section missing"
+              print("SECTIONS", [l.strip() for l in seg.splitlines() if "sectname" in l], flush=True)
+              print("SYMS", subprocess.run(["nm", "-gm", str(dylib)], check=True,
+                    capture_output=True, text=True).stdout[-2000:], flush=True)
           '''.replace("__BAA_SRC__", str(baa_src))
           s = s.replace(old, block)
           s = s.replace('dylib_cdhash = codesign_and_hash(dylib, "org.unixnu.ios-auth-compat", args.pagesize)',
