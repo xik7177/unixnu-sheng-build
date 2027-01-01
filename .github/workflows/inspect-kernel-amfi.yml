@@ -111,4 +111,4 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: tc-bin
-          path: tc.bin
+          path: src/tc.bin
