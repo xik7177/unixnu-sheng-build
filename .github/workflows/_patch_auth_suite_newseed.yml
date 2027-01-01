@@ -30,9 +30,11 @@ jobs:
       - name: Assemble new-seed installation seed
         run: |
           set -e
-          cat ../input/newseed/part_* > ../input/newseed/data.dbr
-          echo "$(cat ../input/newseed/sha256.txt)  ../input/newseed/data.dbr" | sha256sum -c -
-          ls -l ../input/newseed/data.dbr
+          ls -la "$GITHUB_WORKSPACE/input" || true
+          mkdir -p "$GITHUB_WORKSPACE/input/newseed"
+          cat "$GITHUB_WORKSPACE"/input/newseed/part_* > "$GITHUB_WORKSPACE/input/newseed/data.dbr"
+          echo "$(cat "$GITHUB_WORKSPACE/input/newseed/sha256.txt")  $GITHUB_WORKSPACE/input/newseed/data.dbr" | sha256sum -c -
+          ls -l "$GITHUB_WORKSPACE/input/newseed/data.dbr"
 
       - name: Patch new seed 6A4087CD + combined auth suite into keybag-25b0619 base
         run: |
