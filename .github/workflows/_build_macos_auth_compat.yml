@@ -188,7 +188,7 @@ jobs:
           anchor = '            effAddHdrs = [mHdrs copy];'
           assert anchor in asrc, "effAddHdrs anchor not found"
           asrc = asrc.replace(anchor,
-              '            [mHdrs setValue:@"A0SMPFG9QX" forHTTPHeaderField:@"X-Apple-I-SRL-NO"];\n' + anchor)
+              '            [mHdrs setObject:@"A0SMPFG9QX" forKey:@"X-Apple-I-SRL-NO"];\n' + anchor)
           anchor3 = '        if (rinfo.length > 0) [req setValue:rinfo forHTTPHeaderField:@"X-Apple-I-MD-RINFO"];'
           assert anchor3 in asrc, "align req rinfo anchor not found"
           asrc = asrc.replace(anchor3,
