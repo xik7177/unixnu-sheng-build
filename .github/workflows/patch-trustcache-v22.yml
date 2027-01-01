@@ -1,0 +1,208 @@
+name: patch-trustcache-v22
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dsh-dual-oclike
+          path: src
+      - uses: actions/checkout@v4
+        with:
+          ref: akd-patch-inputs
+          path: input
+      - name: Tools (mtools + TianoCompress)
+        run: |
+          set -e
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mtools
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/tianocore/edk2 /tmp/edk2
+          cd /tmp/edk2
+          git sparse-checkout set BaseTools/Source/C MdePkg/Include
+          make -C BaseTools/Source/C -j4 TianoCompress || true
+          find /tmp/edk2 -name 'TianoCompress' -type f
+      - name: Patch akd BAA compat dylib in NGPUADD2 and trustcache
+        run: |
+          set -e
+          TIANO=$(find /tmp/edk2 -name 'TianoCompress' -type f | head -1)
+          test -n "$TIANO"
+          cd src
+          python3 - "$TIANO" <<'PYEOF'
+          import hashlib, os, struct, subprocess, sys, tempfile, zlib
+          from pathlib import Path as P
+          sys.path.insert(0, ".")
+          import repack_boot as rb
+
+          tiano = sys.argv[1]
+          raw_bytes = P("../input/boot-base.img").read_bytes()
+          combined, tree, header, start = rb.unpack_boot(raw_bytes)
+          off, size, chunk, count, table = rb.locate_packed(combined)
+          packed = combined[off:]
+          work = P(tempfile.mkdtemp(prefix="akd_"))
+          old_blobs, old_raw = [], []
+          for i, (rel, length) in enumerate(table):
+              blob = packed[rel:rel + length]
+              old_blobs.append(blob)
+              comp = work / f"old{i}.comp"; dec = work / f"old{i}.bin"
+              comp.write_bytes(blob)
+              rb.tiano(tiano, "-d", comp, dec)
+              old_raw.append(dec.read_bytes())
+              dec.unlink(); comp.unlink()
+          fatp = work / "fat.img"; fatp.write_bytes(b"".join(old_raw)[:size])
+
+          def run(cmd):
+              r = subprocess.run(cmd, capture_output=True, text=True)
+              if r.returncode != 0:
+                  print("CMD FAIL", cmd, r.stdout, r.stderr, flush=True)
+                  raise SystemExit(1)
+              return r.stdout
+
+          def pad(b):
+              return b + bytes(-len(b) % 8)
+
+          def cdhash(data):
+              assert data[:4] == b"\xcf\xfa\xed\xfe", "not a thin Mach-O"
+              ncmds = struct.unpack_from("<I", data, 16)[0]
+              o = 32; cs = None
+              for _ in range(ncmds):
+                  cmd, cmdsize = struct.unpack_from("<II", data, o)
+                  if cmd == 0x1d:
+                      cs = struct.unpack_from("<I", data, o + 8)[0]
+                      break
+                  o += cmdsize
+              assert cs is not None, "no LC_CODE_SIGNATURE"
+              assert data[cs:cs+4] == b"\xfa\xde\x0c\xc0", "no CSMAGIC_EMBEDDED_SIGNATURE"
+              nblob = struct.unpack_from(">I", data, cs + 4)[0]
+              for i in range(nblob):
+                  typ, boff = struct.unpack_from(">II", data, cs + 8 + i * 8)
+                  if typ == 0:
+                      cd = data[cs + boff:]
+                      return hashlib.sha256(cd).digest(), hashlib.sha1(cd).digest()
+              raise SystemExit("no CodeDirectory")
+
+          def addon_read(data):
+              assert data[:8] == b"NGPUADD2", "not an addon"
+              count = struct.unpack_from("<I", data, 8)[0]
+              at, files = 24, []
+              for _ in range(count):
+                  plen, mode, fsize, packed = struct.unpack_from("<IIQQ", data, at)
+                  at += 24
+                  name = data[at:at + plen - 1].decode()
+                  at += (plen + 7) & ~7
+                  body = zlib.decompress(data[at:at + packed])
+                  assert len(body) == fsize
+                  at += (packed + 7) & ~7
+                  files.append((name, mode, body))
+              return files
+
+          def addon_write(files):
+              out = b""
+              for name, mode, body in files:
+                  raw = name.encode() + b"\0"
+                  packed = zlib.compress(body, 9)
+                  out += struct.pack("<IIQQ", len(raw), mode, len(body), len(packed)) + pad(raw) + pad(packed)
+              return b"NGPUADD2" + struct.pack("<IIQ", len(files), 0, 24 + len(out)) + out
+
+          addon_path = "EFI/UniXNU/Payloads/kernel.macho.gpuaddon"
+          tc_path = "EFI/UniXNU/Payloads/kernel.macho.trustcache"
+          addon_file = work / "gpuaddon.bin"; tc_file = work / "trustcache.bin"
+          run(["mcopy", "-n", "-i", str(fatp), "::" + addon_path, str(addon_file)])
+          run(["mcopy", "-n", "-i", str(fatp), "::" + tc_path, str(tc_file)])
+          files = addon_read(addon_file.read_bytes())
+          target = None
+          for idx, (name, mode, body) in enumerate(files):
+              if name.endswith("libunixnu_akd_baa_compat.dylib"):
+                  target = idx; break
+          assert target is not None, "akd dylib not found in addon"
+          name, mode, old = files[target]
+          new = P("../input/v22.dylib").read_bytes()
+          old256, old20 = cdhash(old)
+          new256, new20 = cdhash(new)
+          print("ADDON ENTRY", name, "mode", oct(mode), "old", len(old), "new", len(new), flush=True)
+          print("OLD sha256", hashlib.sha256(old).hexdigest(), "cd256", old256.hex(), "cd20", old20.hex(), flush=True)
+          print("NEW sha256", hashlib.sha256(new).hexdigest(), "cd256", new256.hex(), "cd20", new20.hex(), flush=True)
+          assert old256 != new256
+
+          import uuid as _uuid
+          tc = tc_file.read_bytes()
+          count, = struct.unpack_from('<I', tc, 0)
+          starts = list(struct.unpack_from(f'<{count}I', tc, 4)) + [len(tc)]
+          modules = [tc[starts[i]:starts[i + 1]] for i in range(count)]
+          hashes = []
+          for mi, m in enumerate(modules):
+              ver, _, entries = struct.unpack_from('<I16sI', m)
+              stride = {0: 20, 1: 22, 2: 24}.get(ver)
+              if stride is None or len(m) != 24 + entries * stride:
+                  raise SystemExit('invalid trust module %d' % mi)
+              hs = [m[24 + i * stride:44 + i * stride] for i in range(entries)]
+              hashes.append((mi, ver, stride, hs))
+          old_cd = bytes.fromhex("1ec6fed1dfd8c5cc72544a1c8bd4ea7521c46d9b")
+          new_cd = bytes.fromhex("9711571f0ebe94797340a763bb069de07957cae1")
+          hit = [mi for mi, ver, stride, hs in hashes if old_cd in hs]
+          assert hit == [3], "unexpected v2.1 CDHash modules: %s" % hit
+          mi = 3
+          ver, stride, hs = hashes[mi][1], hashes[mi][2], hashes[mi][3]
+          assert new_cd not in hs
+          hs = sorted(set(hs) - {old_cd} | {new_cd})
+          ident = _uuid.uuid5(_uuid.NAMESPACE_URL, 'org.unixnu.owner:' + ''.join(h.hex() for h in hs)).bytes
+          modules[mi] = struct.pack('<I16sI', ver, ident, len(hs)) + b''.join(
+              h + bytes([2, 0, 0, 0]) for h in hs)
+          cursor, offsets = 4 + 4 * len(modules), []
+          for m in modules:
+              offsets.append(cursor); cursor += len(m)
+          new_tc = struct.pack(f'<{1 + len(modules)}I', len(modules), *offsets) + b''.join(modules)
+          assert len(new_tc) == len(tc) and new_tc.count(old_cd) == 0 and new_tc.count(new_cd) == 1
+          print("TRUSTCACHE module 3: replaced", old_cd.hex(), "->", new_cd.hex(),
+                "entries", len(hs), "ident", ident.hex(), flush=True)
+          addon_file.write_bytes(addon_write(files[:target] + [(name, mode, new)] + files[target + 1:]))
+          tc_file.write_bytes(new_tc)
+          assert addon_read(addon_file.read_bytes())[target][2] == new
+          run(["mcopy", "-o", "-i", str(fatp), str(addon_file), "::" + addon_path])
+          run(["mcopy", "-o", "-i", str(fatp), str(tc_file), "::" + tc_path])
+
+          fat = fatp.read_bytes()
+          new_raw = [fat[i * chunk:min((i + 1) * chunk, size)] for i in range(count)]
+          new_packed = bytearray(rb.HEADER.pack(rb.MAGIC, size, chunk, count) + bytes(rb.ENTRY.size * count))
+          entries = []
+          changed = 0
+          for i in range(count):
+              if new_raw[i] == old_raw[i]:
+                  blob = old_blobs[i]
+              else:
+                  rf = work / f"new{i}.bin"; cf = work / f"new{i}.comp"
+                  rf.write_bytes(new_raw[i]); rb.tiano(tiano, "-e", rf, cf)
+                  blob = cf.read_bytes()
+                  print("recompressed chunk", i, len(old_blobs[i]), "->", len(blob), flush=True)
+                  changed += 1
+                  rf.unlink(); cf.unlink()
+              entries.append((len(new_packed), len(blob)))
+              new_packed += blob + bytes(-len(new_packed) % 8)
+          for i, (o, l) in enumerate(entries):
+              rb.ENTRY.pack_into(new_packed, rb.HEADER.size + rb.ENTRY.size * i, o, l)
+          new_packed += bytes((-len(new_packed)) & 0xfff)
+          new_combined = bytearray(combined[:off] + bytes(new_packed))
+          if new_combined[56:60] == b"ARM\x64":
+              struct.pack_into("<Q", new_combined, 0x10, len(new_combined))
+          kernel = __import__("gzip").compress(bytes(new_combined), mtime=0) + tree
+          hdr = bytearray(header)
+          struct.pack_into("<I", hdr, 8, len(kernel))
+          image = bytearray(hdr) + kernel
+          image += bytes(-len(image) % 4096)
+          if len(image) < len(raw_bytes):
+              image += bytes(len(raw_bytes) - len(image))
+          image = bytes(image)
+          outp = P("../out"); outp.mkdir(exist_ok=True)
+          dst = outp / "boot-akd-v22-tc.img"
+          dst.write_bytes(image)
+          print("CHANGED CHUNKS", changed, flush=True)
+          print("WROTE", dst, len(image), "sha256", hashlib.sha256(image).hexdigest(), flush=True)
+          PYEOF
+          ls -l ../out; sha256sum ../out/*.img
+      - uses: actions/upload-artifact@v4
+        with:
+          name: boot-akd-v22-tc
+          path: out/*.img
