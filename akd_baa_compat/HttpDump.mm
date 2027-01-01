@@ -6,6 +6,7 @@
 #include <libkern/OSAtomic.h>
 #include <os/log.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -36,23 +37,51 @@ static void dump_response(id dataTask, NSData *data) {
 
     NSString *url = resp.URL.absoluteString ?: @"(null)";
     NSData *body = data;
-    FILE *f = fopen("/private/var/log/unixnu_akd_http.log", "a");
-    if (f != NULL) {
-        fprintf(f, "=== HTTP %ld %s len=%zu\n", (long)resp.statusCode,
-                url.UTF8String ?: "(null)", (size_t)body.length);
-        const unsigned char *p = (const unsigned char *)body.bytes;
-        size_t n = body.length;
-        if (n > 8192) n = 8192;
-        for (size_t i = 0; i < n; ++i) {
-            unsigned char c = p[i];
-            if (c >= 0x20 && c <= 0x7e) fputc((int)c, f);
-            else fprintf(f, "\\x%02x", c);
+    const unsigned char *p = (const unsigned char *)body.bytes;
+    size_t n = body.length;
+    if (n > 8192) n = 8192;
+    // Escaped body (max 4x + NUL) for both file and unified log.
+    char *esc = (char *)malloc(n * 4 + 1);
+    if (esc == NULL) return;
+    size_t e = 0;
+    for (size_t i = 0; i < n; ++i) {
+        unsigned char c = p[i];
+        if (c >= 0x20 && c <= 0x7e) esc[e++] = (char)c;
+        else { esc[e++] = '\\'; esc[e++] = 'x';
+               esc[e++] = "0123456789abcdef"[c >> 4];
+               esc[e++] = "0123456789abcdef"[c & 0xf]; }
+    }
+    esc[e] = '\0';
+
+    char hdr[2048];
+    snprintf(hdr, sizeof(hdr), "=== HTTP %ld %s len=%zu\n",
+             (long)resp.statusCode, url.UTF8String ?: "(null)", (size_t)body.length);
+    static const char *const paths[] = {
+        "/private/var/db/unixnu-auth/http.log",
+        "/tmp/unixnu_akd_http.log",
+        "/private/var/log/unixnu_akd_http.log",
+    };
+    for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); ++i) {
+        FILE *f = fopen(paths[i], "a");
+        if (f != NULL) {
+            fputs(hdr, f);
+            fputs(esc, f);
+            fputc('\n', f);
+            fclose(f);
         }
-        fputc('\n', f);
-        fclose(f);
     }
     os_log_error(g_httpLog, "HTTP %{public}ld %{public}@ body=%zu",
                  (long)resp.statusCode, url, (size_t)body.length);
+    // Also stream escaped body in small chunks so sandbox file restrictions cannot hide it.
+    for (size_t off = 0; off < e; off += 180) {
+        size_t chunk = e - off;
+        if (chunk > 180) chunk = 180;
+        char tmp[181];
+        memcpy(tmp, esc + off, chunk);
+        tmp[chunk] = '\0';
+        os_log_error(g_httpLog, "BODY[%zu/%zu] %{public}s", off, e, tmp);
+    }
+    free(esc);
 }
 
 static IMP find_orig_for_self(id self) {
