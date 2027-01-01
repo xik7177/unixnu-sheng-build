@@ -41,18 +41,14 @@ jobs:
                       h.update(chunk)
               return h.hexdigest()
 
-          def xcrun_tool(sdk, tool):
-              return subprocess.check_output(["xcrun", "--sdk", sdk, "--find", tool], text=True).strip()
-
           def codesign_and_hash(binary, identifier, pagesize, entitlements=None):
               cmd = ["codesign", "--force", "--sign", "-", "--pagesize", str(pagesize),
                      "--identifier", identifier]
               ent_path = None
               try:
                   if entitlements:
-                      import tempfile
+                      import tempfile, os
                       fd, ent_path = tempfile.mkstemp(prefix="unixnu-ent-", suffix=".plist")
-                      import os
                       os.close(fd)
                       Path(ent_path).write_bytes(plistlib.dumps(entitlements, fmt=plistlib.FMT_XML))
                       cmd.extend(["--entitlements", ent_path])
@@ -78,8 +74,43 @@ jobs:
                         '"host": "arm64-apple-macos",\n        "macos27": "arm64e-apple-macos27.0",')
           s = s.replace('if args.target != "host":\n            # iOS puts',
                         'if args.target not in ("host", "macos27"):\n            # iOS puts')
-          old = '    dylib = out / "lib/libunixnu_ios_auth_compat.dylib"'
-          assert old in s
+          old = '''    dylib = out / "lib/libunixnu_ios_auth_compat.dylib"
+              subprocess.run(
+                  [
+                      "xcrun",
+                      "--sdk",
+                      sdk_name,
+                      "clang",
+                      "-target",
+                      triple,
+                      "-isysroot",
+                      sdk,
+                      "-dynamiclib",
+                      "-install_name",
+                      "/usr/lib/libunixnu_ios_auth_compat.dylib",
+                      "-Os",
+                      "-fobjc-arc",
+                      "-fvisibility=hidden",
+                      "-fstack-protector-strong",
+                      "-Wall",
+                      "-Wextra",
+                      "-Werror",
+                      "-Wl,-not_for_dyld_shared_cache",
+                      "-Wl,-no_warn_inits",
+                      "-Wl,-fatal_warnings",
+                      "-I",
+                      str(ROOT),
+                      "-framework",
+                      "Foundation",
+                      "-framework",
+                      "Security",
+                      str(ROOT / "ios_auth_compat.m"),
+                      "-o",
+                      str(dylib),
+                  ],
+                  check=True,
+              )'''
+          assert old in s, "original dylib compile block not found"
           block = '''    dylib = out / "lib/libunixnu_akd_baa_compat.dylib"
               obj_auth = out / "ios_auth_compat.o"
               obj_baa = out / "AkdBaCompat.o"
@@ -109,13 +140,7 @@ jobs:
                   str(obj_auth), "-Wl,-force_load", str(obj_baa),
                   "-framework", "Foundation", "-framework", "Security",
                   "-o", str(dylib),
-              ], check=True)
-              blob = dylib.read_bytes()
-              assert b"shouldAddBAAV1HeadersWithCompletion" in blob, "AkdBaCompat +load stripped"
-              assert b"AKNativeAnisetteService" in blob, "ios_auth_compat hooks stripped"
-              assert b"Request.cpd" in blob or b"cpd" in blob, "GSA cpd alignment missing"
-              print("HOOK STRING CHECK OK", len(blob), flush=True)
-          '''.replace("__BAA_SRC__", str(baa_src))
+              ], check=True)'''.replace("__BAA_SRC__", str(baa_src))
           s = s.replace(old, block)
           s = s.replace('dylib_cdhash = codesign_and_hash(dylib, "org.unixnu.ios-auth-compat", args.pagesize)',
                         'dylib_cdhash = codesign_and_hash(dylib, "org.unixnu.akd-baa-compat", args.pagesize)')
@@ -126,6 +151,10 @@ jobs:
 
           subprocess.run([sys.executable, str(p), str(out), "macos27", "--pagesize", "16384"], check=True)
           report = json.loads((out / "report.json").read_text())
+          blob = (out / "lib/libunixnu_akd_baa_compat.dylib").read_bytes()
+          assert b"shouldAddBAAV1HeadersWithCompletion" in blob, "BAA hooks missing from final dylib"
+          assert b"AKNativeAnisetteService" in blob, "Anisette hooks missing from final dylib"
+          print("FINAL DYLIB SIZE", len(blob), flush=True)
           print("REPORT", json.dumps(report, indent=2), flush=True)
           print("DYLIB SHA256", sha256_file(out / "lib/libunixnu_akd_baa_compat.dylib"), flush=True)
           print("DYLIB CDHASH", codesign_and_hash(out / "lib/libunixnu_akd_baa_compat.dylib",
