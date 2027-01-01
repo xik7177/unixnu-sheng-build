@@ -149,6 +149,14 @@ jobs:
           p.write_text(s)
           print("PATCHED build.py", flush=True)
 
+          mm = ROOT / "anisetted/unixnu_anisetted.mm"
+          ms = mm.read_text()
+          old_ci = '"<MacBookPro13,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"'
+          new_ci = '"<Mac17,11> <Mac OS X;27.3;26C5035r> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"'
+          assert old_ci in ms, "RW_ANI_PROV_CLIENT_INFO not found"
+          mm.write_text(ms.replace(old_ci, new_ci))
+          print("PATCHED unixnu_anisetted.mm client-info -> Mac17,11 / 27.3", flush=True)
+
           subprocess.run([sys.executable, str(p), str(out), "macos27", "--pagesize", "16384"], check=True)
           report = json.loads((out / "report.json").read_text())
           blob = (out / "lib/libunixnu_akd_baa_compat.dylib").read_bytes()
