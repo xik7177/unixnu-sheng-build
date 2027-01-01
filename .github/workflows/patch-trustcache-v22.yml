@@ -129,9 +129,9 @@ jobs:
 
           import uuid as _uuid
           tc = tc_file.read_bytes()
-          count, = struct.unpack_from('<I', tc, 0)
-          starts = list(struct.unpack_from(f'<{count}I', tc, 4)) + [len(tc)]
-          modules = [tc[starts[i]:starts[i + 1]] for i in range(count)]
+          tc_count, = struct.unpack_from('<I', tc, 0)
+          starts = list(struct.unpack_from(f'<{tc_count}I', tc, 4)) + [len(tc)]
+          modules = [tc[starts[i]:starts[i + 1]] for i in range(tc_count)]
           hashes = []
           for mi, m in enumerate(modules):
               ver, _, entries = struct.unpack_from('<I16sI', m)
@@ -163,6 +163,13 @@ jobs:
           assert addon_read(addon_file.read_bytes())[target][2] == new
           run(["mcopy", "-o", "-i", str(fatp), str(addon_file), "::" + addon_path])
           run(["mcopy", "-o", "-i", str(fatp), str(tc_file), "::" + tc_path])
+          check_addon, check_tc = work / "check_addon.bin", work / "check_tc.bin"
+          run(["mcopy", "-n", "-i", str(fatp), "::" + addon_path, str(check_addon)])
+          run(["mcopy", "-n", "-i", str(fatp), "::" + tc_path, str(check_tc)])
+          assert addon_read(check_addon.read_bytes())[target][2] == new, "FAT addon mismatch"
+          assert check_tc.read_bytes() == new_tc, "FAT trustcache mismatch"
+          print("FAT VERIFIED: addon and trustcache match", flush=True)
+          assert count == 256, "unexpected FAT chunk count %d" % count
 
           fat = fatp.read_bytes()
           new_raw = [fat[i * chunk:min((i + 1) * chunk, size)] for i in range(count)]
@@ -196,7 +203,7 @@ jobs:
               image += bytes(len(raw_bytes) - len(image))
           image = bytes(image)
           outp = P("../out"); outp.mkdir(exist_ok=True)
-          dst = outp / "boot-akd-v22-tc.img"
+          dst = outp / "boot-akd-v22-tc-full.img"
           dst.write_bytes(image)
           print("CHANGED CHUNKS", changed, flush=True)
           print("WROTE", dst, len(image), "sha256", hashlib.sha256(image).hexdigest(), flush=True)
@@ -204,5 +211,5 @@ jobs:
           ls -l ../out; sha256sum ../out/*.img
       - uses: actions/upload-artifact@v4
         with:
-          name: boot-akd-v22-tc
+          name: boot-akd-v22-tc-full
           path: out/*.img
