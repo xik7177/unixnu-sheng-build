@@ -3,6 +3,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
+permissions:
+  contents: read
 jobs:
   patch:
     runs-on: ubuntu-latest
