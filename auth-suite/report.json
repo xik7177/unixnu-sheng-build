@@ -3,7 +3,7 @@
   "target": "macos27",
   "page_size": 16384,
   "cdhash": "85d70e17a27047e93d43a5b41cb6106d7366f2c6",
-  "anisetted_cdhash": "4bd338317b36e445be1be154accbc91027675f26",
+  "anisetted_cdhash": "e378344726d5c5a57a5e2f896a8183b493cabc7d",
   "entitlements": {
     "bin/unixnu-anisetted": {}
   },
@@ -26,6 +26,6 @@
   "files": {
     "lib/libunixnu_akd_baa_compat.dylib": "fc5bb775047e0b824255587d51ab2c9dea14d9c58d20c47cc45a4b266b3eb461",
     "daemons/org.unixnu.anisetted.plist": "2131afe852019393532bad3951c87e44813cc9511d8ec017aa94f2340bf5c61a",
-    "bin/unixnu-anisetted": "7be22657b49335aff151e99100425a6a8ca621237f76a89ca4f50de94139f7fd"
+    "bin/unixnu-anisetted": "481ed149f5a305ea5cbd4e02fb8fbb412ce2407c90114f81ae4cfc0ed734a10b"
   }
 }
