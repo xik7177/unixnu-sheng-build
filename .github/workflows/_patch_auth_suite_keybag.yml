@@ -169,18 +169,24 @@ jobs:
           hit = [mi for mi, ver, stride, hs in hashes if old_dylib_cd in hs]
           print("TRUSTCACHE old dylib CDHash modules", hit, flush=True)
           mi = hit[0] if len(hit) == 1 else 3
-          ver, stride, hs = hashes[mi][1], hashes[mi][2], hashes[mi][3]
-          hs = sorted((set(hs) - {old_dylib_cd, dylib_cd, daemon_cd}) | {dylib_cd, daemon_cd})
-          ident = _uuid.uuid5(_uuid.NAMESPACE_URL, "org.unixnu.owner:" + "".join(h.hex() for h in hs)).bytes
-          tail = bytes([2, 0, 0, 0]) if stride == 24 else bytes(stride - 20)
-          modules[mi] = struct.pack("<I16sI", ver, ident, len(hs)) + b"".join(h + tail for h in hs)
+          for j in range(tc_count):
+              ver_j, stride_j, hs_j = hashes[j][1], hashes[j][2], hashes[j][3]
+              new_hs = sorted((set(hs_j) - {old_dylib_cd, dylib_cd, daemon_cd})
+                              | ({dylib_cd, daemon_cd} if j == mi else set()))
+              if new_hs != hs_j:
+                  ident_j = _uuid.uuid5(_uuid.NAMESPACE_URL,
+                                        "org.unixnu.owner:" + "".join(h.hex() for h in new_hs)).bytes
+                  tail_j = bytes([2, 0, 0, 0]) if stride_j == 24 else bytes(stride_j - 20)
+                  modules[j] = struct.pack("<I16sI", ver_j, ident_j, len(new_hs)) + b"".join(
+                      h + tail_j for h in new_hs)
+                  print("TRUSTCACHE module", j, "entries", len(hs_j), "->", len(new_hs), flush=True)
           cursor, offsets = 4 + 4 * len(modules), []
           for m in modules:
               offsets.append(cursor); cursor += len(m)
           new_tc = struct.pack(f"<{1 + len(modules)}I", len(modules), *offsets) + b"".join(modules)
           assert new_tc.count(old_dylib_cd) == 0
           assert new_tc.count(dylib_cd) == 1 and new_tc.count(daemon_cd) == 1
-          print("TRUSTCACHE module", mi, "entries", len(hs), "ident", ident.hex(), flush=True)
+          print("TRUSTCACHE target module", mi, flush=True)
 
           addon_file.write_bytes(new_addon)
           tc_file.write_bytes(new_tc)
