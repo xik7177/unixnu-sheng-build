@@ -27,17 +27,12 @@ jobs:
           git sparse-checkout set BaseTools/Source/C MdePkg/Include
           make -C BaseTools/Source/C -j4 TianoCompress || true
           find /tmp/edk2 -name 'TianoCompress' -type f
-      - name: Fetch new-seed installation seed from run 53150543494
+      - name: Assemble new-seed installation seed
         run: |
           set -e
-          mkdir -p ../input/newseed
-          curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" \
-            -H "Accept: application/vnd.github+json" \
-            https://api.github.com/repos/xik7177/unixnu-sheng-build/actions/artifacts/18410554831/zip \
-            -o /tmp/newseed.zip
-          unzip -o /tmp/newseed.zip -d ../input/newseed
-          ls -l ../input/newseed
-          grep -q '6758870F-093E-4410-A962-7958A1E97BFC' ../input/newseed/inputs.json
+          cat ../input/newseed/part_* > ../input/newseed/data.dbr
+          echo "$(cat ../input/newseed/sha256.txt)  ../input/newseed/data.dbr" | sha256sum -c -
+          ls -l ../input/newseed/data.dbr
 
       - name: Patch new seed 6A4087CD + combined auth suite into keybag-25b0619 base
         run: |
