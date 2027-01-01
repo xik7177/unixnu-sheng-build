@@ -3,7 +3,7 @@
   "target": "macos27",
   "page_size": 16384,
   "cdhash": "34091138d2d9a38539625b67ca4309232c196202",
-  "anisetted_cdhash": "e378344726d5c5a57a5e2f896a8183b493cabc7d",
+  "anisetted_cdhash": "f16974521bda5d3d6366992d8e2a5eef8c2a6b2e",
   "files": {
     "lib/libunixnu_akd_baa_compat.dylib": "9acb20acb1800e9a8a745e2e37cfbb3643b07f135c0e57d1c2f23df597d0140a"
   }
