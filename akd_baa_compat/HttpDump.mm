@@ -1,0 +1,85 @@
+// Dump 4xx HTTP responses seen by AIASSession inside akd for diagnostics.
+// Compiled only into the combined libunixnu_akd_baa_compat.dylib.
+#include <Foundation/Foundation.h>
+#include <objc/runtime.h>
+#include <dlfcn.h>
+#include <libkern/OSAtomic.h>
+#include <os/log.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+static IMP g_origDidReceiveData = nil;
+static os_log_t g_httpLog = nil;
+
+static bool isAkdProc(void) {
+    const char *pn = getprogname();
+    return pn != NULL && strcmp(pn, "akd") == 0;
+}
+
+static void dump_response(id dataTask, NSData *data) {
+    if (dataTask == nil || data == nil) return;
+    NSHTTPURLResponse *resp = nil;
+    @try {
+        id r = [dataTask valueForKey:@"response"];
+        if ([r isKindOfClass:[NSHTTPURLResponse class]]) resp = (NSHTTPURLResponse *)r;
+    } @catch (id e) { return; }
+    if (resp == nil || resp.statusCode < 400) return;
+
+    NSString *url = resp.URL.absoluteString ?: @"(null)";
+    NSData *body = data;
+    FILE *f = fopen("/private/var/log/unixnu_akd_http.log", "a");
+    if (f != NULL) {
+        fprintf(f, "=== HTTP %ld %s len=%zu\n", (long)resp.statusCode,
+                url.UTF8String ?: "(null)", (size_t)body.length);
+        const unsigned char *p = (const unsigned char *)body.bytes;
+        size_t n = body.length;
+        if (n > 8192) n = 8192;
+        for (size_t i = 0; i < n; ++i) {
+            unsigned char c = p[i];
+            if (c >= 0x20 && c <= 0x7e) fputc((int)c, f);
+            else fprintf(f, "\\x%02x", c);
+        }
+        fputc('\n', f);
+        fclose(f);
+    }
+    os_log_error(g_httpLog, "HTTP %{public}ld %{public}@ body=%zu",
+                 (long)resp.statusCode, url, (size_t)body.length);
+}
+
+static void swizzled_didReceiveData(id self, SEL _cmd, id session, id dataTask, NSData *data) {
+    dump_response(dataTask, data);
+    if (g_origDidReceiveData != nil) {
+        ((void (*)(id, SEL, id, id, NSData *))g_origDidReceiveData)(self, _cmd, session, dataTask, data);
+    }
+}
+
+@interface UniXNUHttpDumpBootstrap : NSObject
+@end
+@implementation UniXNUHttpDumpBootstrap
++ (void)load {
+    if (!isAkdProc()) return;
+    g_httpLog = os_log_create("org.unixnu", "http-dump");
+    Class cls = objc_getClass("AIASSession");
+    if (cls == nil) {
+        os_log_error(g_httpLog, "AIASSession class not found");
+        return;
+    }
+    SEL sel = @selector(URLSession:dataTask:didReceiveData:);
+    Method m = class_getInstanceMethod(cls, sel);
+    if (m == nil) {
+        os_log_error(g_httpLog, "URLSession:dataTask:didReceiveData: not found on AIASSession");
+        return;
+    }
+    const char *types = method_getTypeEncoding(m);
+    if (types == nil) {
+        os_log_error(g_httpLog, "missing method types");
+        return;
+    }
+    IMP prev = method_setImplementation(m, (IMP)swizzled_didReceiveData);
+    if (prev != nil && prev != (IMP)swizzled_didReceiveData) {
+        g_origDidReceiveData = prev;
+        os_log(g_httpLog, "installed 4xx response dump on AIASSession (types=%{public}s)", types);
+    }
+}
+@end
