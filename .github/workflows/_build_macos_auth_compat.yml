@@ -106,15 +106,15 @@ jobs:
                   "-install_name", "/usr/lib/libunixnu_akd_baa_compat.dylib",
                   "-Wl,-not_for_dyld_shared_cache", "-Wl,-no_warn_inits",
                   "-Wl,-fatal_warnings",
-                  str(obj_auth), str(obj_baa),
+                  str(obj_auth), "-Wl,-force_load", str(obj_baa),
                   "-framework", "Foundation", "-framework", "Security",
                   "-o", str(dylib),
               ], check=True)
-              seg = subprocess.run(["otool", "-l", str(dylib)], check=True,
-                                   capture_output=True, text=True).stdout
-              print("SECTIONS", [l.strip() for l in seg.splitlines() if "sectname" in l], flush=True)
-              print("SYMS", subprocess.run(["nm", "-gm", str(dylib)], check=True,
-                    capture_output=True, text=True).stdout[-2000:], flush=True)
+              blob = dylib.read_bytes()
+              assert b"shouldAddBAAV1HeadersWithCompletion" in blob, "AkdBaCompat +load stripped"
+              assert b"AKNativeAnisetteService" in blob, "ios_auth_compat hooks stripped"
+              assert b"Request.cpd" in blob or b"cpd" in blob, "GSA cpd alignment missing"
+              print("HOOK STRING CHECK OK", len(blob), flush=True)
           '''.replace("__BAA_SRC__", str(baa_src))
           s = s.replace(old, block)
           s = s.replace('dylib_cdhash = codesign_and_hash(dylib, "org.unixnu.ios-auth-compat", args.pagesize)',
