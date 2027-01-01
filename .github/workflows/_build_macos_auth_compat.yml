@@ -17,86 +17,115 @@ jobs:
         with:
           ref: dsh-dual-oclike
           path: src
-      - name: Patch build.py for macos27 combined auth compat dylib
+      - name: Build macos27 combined auth compat suite
         working-directory: core
         run: |
           set -e
-          python3 - <<'PYEOF'
+          python3 - "$GITHUB_WORKSPACE/out" <<'PYEOF'
+          import json, plistlib, re, shutil, subprocess, sys
           from pathlib import Path
-          p = Path('scripts/apple-auth-compat/build.py')
+
+          out = Path(sys.argv[1]).resolve()
+          (out / "lib").mkdir(parents=True, exist_ok=True)
+          (out / "daemons").mkdir(parents=True, exist_ok=True)
+          (out / "bin").mkdir(parents=True, exist_ok=True)
+          ROOT = Path("scripts/apple-auth-compat").resolve()
+          baa_src = Path("../src/akd_baa_compat/AkdBaCompat.mm").resolve()
+          assert baa_src.is_file(), "missing AkdBaCompat.mm"
+
+          def sha256_file(path):
+              import hashlib
+              h = hashlib.sha256()
+              with Path(path).open("rb") as f:
+                  for chunk in iter(lambda: f.read(1 << 20), b""):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          def xcrun_tool(sdk, tool):
+              return subprocess.check_output(["xcrun", "--sdk", sdk, "--find", tool], text=True).strip()
+
+          def codesign_and_hash(binary, identifier, pagesize, entitlements=None):
+              cmd = ["codesign", "--force", "--sign", "-", "--pagesize", str(pagesize),
+                     "--identifier", identifier]
+              ent_path = None
+              try:
+                  if entitlements:
+                      import tempfile
+                      fd, ent_path = tempfile.mkstemp(prefix="unixnu-ent-", suffix=".plist")
+                      import os
+                      os.close(fd)
+                      Path(ent_path).write_bytes(plistlib.dumps(entitlements, fmt=plistlib.FMT_XML))
+                      cmd.extend(["--entitlements", ent_path])
+                  cmd.append(str(binary))
+                  subprocess.run(cmd, check=True)
+                  subprocess.run(["codesign", "--verify", "--strict", str(binary)], check=True)
+              finally:
+                  if ent_path:
+                      Path(ent_path).unlink(missing_ok=True)
+              detail = subprocess.run(["codesign", "--display", "--verbose=4", str(binary)],
+                                      check=True, capture_output=True, text=True).stderr
+              m = re.search(r"^CDHash=([0-9a-f]{40})$", detail, re.M)
+              assert m, f"no CDHash for {binary}"
+              return m.group(1)
+
+          p = ROOT / "build.py"
           s = p.read_text()
-          old = 'choices=("ios27", "ios26", "host")'
-          assert old in s
-          s = s.replace(old, 'choices=("ios27", "ios26", "host", "macos27")')
-          old = 'sdk_name = "macosx" if args.target == "host" else "iphoneos"'
-          assert old in s
-          s = s.replace(old, 'sdk_name = "macosx" if args.target in ("host", "macos27") else "iphoneos"')
-          old = '"host": "arm64-apple-macos",'
-          assert old in s
-          s = s.replace(old, '"host": "arm64-apple-macos",\n        "macos27": "arm64e-apple-macos27.0",')
-          old = 'if args.target != "host":\n            # iOS puts'
-          assert old in s
-          s = s.replace(old, 'if args.target not in ("host", "macos27"):\n            # iOS puts')
+          s = s.replace('choices=("ios27", "ios26", "host")',
+                        'choices=("ios27", "ios26", "host", "macos27")')
+          s = s.replace('sdk_name = "macosx" if args.target == "host" else "iphoneos"',
+                        'sdk_name = "macosx" if args.target in ("host", "macos27") else "iphoneos"')
+          s = s.replace('"host": "arm64-apple-macos",',
+                        '"host": "arm64-apple-macos",\n        "macos27": "arm64e-apple-macos27.0",')
+          s = s.replace('if args.target != "host":\n            # iOS puts',
+                        'if args.target not in ("host", "macos27"):\n            # iOS puts')
           old = '    dylib = out / "lib/libunixnu_ios_auth_compat.dylib"'
           assert old in s
-          dylib_block = '''    dylib = out / "lib/libunixnu_akd_baa_compat.dylib"
-    obj_auth = out / "ios_auth_compat.o"
-    obj_baa = out / "AkdBaCompat.o"
-    baa_src = Path("../src/akd_baa_compat/AkdBaCompat.mm").resolve()
-    subprocess.run(
-        [
-            "xcrun", "--sdk", sdk_name, "clang",
-            "-target", triple, "-isysroot", sdk,
-            "-Os", "-fobjc-arc", "-fvisibility=hidden",
-            "-fstack-protector-strong", "-Wall", "-Wextra", "-Werror",
-            "-I", str(ROOT),
-            "-c", str(ROOT / "ios_auth_compat.m"),
-            "-o", str(obj_auth),
-        ],
-        check=True,
-    )
-    subprocess.run(
-        [
-            "xcrun", "--sdk", sdk_name, "clang++",
-            "-std=c++17", "-target", triple, "-isysroot", sdk,
-            "-Os", "-fobjc-arc", "-fvisibility=hidden",
-            "-fstack-protector-strong", "-Wall", "-Wextra", "-Werror",
-            "-c", str(baa_src),
-            "-o", str(obj_baa),
-        ],
-        check=True,
-    )
-    subprocess.run(
-        [
-            "xcrun", "--sdk", sdk_name, "clang++",
-            "-target", triple, "-isysroot", sdk,
-            "-dynamiclib",
-            "-install_name", "/usr/lib/libunixnu_akd_baa_compat.dylib",
-            "-Wl,-no_inits",
-            "-Wl,-fatal_warnings",
-            str(obj_auth), str(obj_baa),
-            "-framework", "Foundation",
-            "-framework", "Security",
-            "-o", str(dylib),
-        ],
-        check=True,
-    )
-'''
-          s = s.replace(old, dylib_block)
+          block = '''    dylib = out / "lib/libunixnu_akd_baa_compat.dylib"
+              obj_auth = out / "ios_auth_compat.o"
+              obj_baa = out / "AkdBaCompat.o"
+              baa_src = Path("__BAA_SRC__").resolve()
+              subprocess.run([
+                  "xcrun", "--sdk", sdk_name, "clang",
+                  "-target", triple, "-isysroot", sdk,
+                  "-Os", "-fobjc-arc", "-fvisibility=hidden",
+                  "-fstack-protector-strong", "-Wall", "-Wextra", "-Werror",
+                  "-I", str(ROOT),
+                  "-c", str(ROOT / "ios_auth_compat.m"), "-o", str(obj_auth),
+              ], check=True)
+              subprocess.run([
+                  "xcrun", "--sdk", sdk_name, "clang++",
+                  "-std=c++17", "-target", triple, "-isysroot", sdk,
+                  "-Os", "-fobjc-arc", "-fvisibility=hidden",
+                  "-fstack-protector-strong", "-Wall", "-Wextra", "-Werror",
+                  "-c", str(baa_src), "-o", str(obj_baa),
+              ], check=True)
+              subprocess.run([
+                  "xcrun", "--sdk", sdk_name, "clang++",
+                  "-target", triple, "-isysroot", sdk,
+                  "-dynamiclib",
+                  "-install_name", "/usr/lib/libunixnu_akd_baa_compat.dylib",
+                  "-Wl,-no_inits", "-Wl,-fatal_warnings",
+                  str(obj_auth), str(obj_baa),
+                  "-framework", "Foundation", "-framework", "Security",
+                  "-o", str(dylib),
+              ], check=True)
+          '''.replace("__BAA_SRC__", str(baa_src))
+          s = s.replace(old, block)
           s = s.replace('dylib_cdhash = codesign_and_hash(dylib, "org.unixnu.ios-auth-compat", args.pagesize)',
                         'dylib_cdhash = codesign_and_hash(dylib, "org.unixnu.akd-baa-compat", args.pagesize)')
           s = s.replace('"lib/libunixnu_ios_auth_compat.dylib": sha256_file(dylib),',
                         '"lib/libunixnu_akd_baa_compat.dylib": sha256_file(dylib),')
           p.write_text(s)
-          print('PATCHED build.py')
+          print("PATCHED build.py", flush=True)
+
+          subprocess.run([sys.executable, str(p), str(out), "macos27", "--pagesize", "16384"], check=True)
+          report = json.loads((out / "report.json").read_text())
+          print("REPORT", json.dumps(report, indent=2), flush=True)
+          print("DYLIB SHA256", sha256_file(out / "lib/libunixnu_akd_baa_compat.dylib"), flush=True)
+          print("DYLIB CDHASH", codesign_and_hash(out / "lib/libunixnu_akd_baa_compat.dylib",
+                                                  "org.unixnu.akd-baa-compat", 16384), flush=True)
           PYEOF
-      - name: Build macos27 auth compat suite
-        working-directory: core
-        run: |
-          set -e
-          python3 scripts/apple-auth-compat/build.py "$GITHUB_WORKSPACE/out" macos27 --pagesize 16384
           ls -l "$GITHUB_WORKSPACE/out/lib" "$GITHUB_WORKSPACE/out/bin" "$GITHUB_WORKSPACE/out/daemons"
-          cat "$GITHUB_WORKSPACE/out/report.json"
       - uses: actions/upload-artifact@v4
         with:
           name: macos-auth-compat
