@@ -131,7 +131,7 @@ jobs:
           args = m_args.group(2)
           print("OLD ARGS", args.decode(), flush=True)
           toks = args.decode().split()
-          drop = {"aks-keybag=0", "passcode-reset=1"}
+          drop = {"aks-keybag=0", "passcode-reset=1", "fingerprint=1"}
           toks = [t for t in toks if t not in drop]
           need = ["aks=1", "aks-sls=3", "aks-data-identity=2", "aks-keybag=1",
                   "aks-user-notfound=0", "amfi_allow_any_signature=1", "wifi-aspm=1", "data-reset=1"]
