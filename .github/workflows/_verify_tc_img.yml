@@ -1,0 +1,116 @@
+name: verify-tc-img
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dsh-dual-oclike
+          path: src
+      - name: Tools
+        run: |
+          set -e
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mtools unzip
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/tianocore/edk2 /tmp/edk2
+          cd /tmp/edk2
+          git sparse-checkout set BaseTools/Source/C MdePkg/Include
+          make -C BaseTools/Source/C -j4 TianoCompress || true
+          find /tmp/edk2 -name 'TianoCompress' -type f
+      - name: Download artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          gh run download --repo xik7177/unixnu-sheng-build --name boot-akd-v22-tc --dir /tmp/art
+          ls -l /tmp/art
+      - name: Verify FAT contents
+        run: |
+          set -e
+          TIANO=$(find /tmp/edk2 -name 'TianoCompress' -type f | head -1)
+          cd src
+          python3 - "$TIANO" <<'PYEOF'
+          import hashlib, struct, subprocess, sys, tempfile, zlib
+          from pathlib import Path as P
+          sys.path.insert(0, ".")
+          import repack_boot as rb
+
+          tiano = sys.argv[1]
+          raw = P("/tmp/art/boot-akd-v22-tc.img").read_bytes()
+          print("IMG", len(raw), hashlib.sha256(raw).hexdigest(), flush=True)
+          combined, tree, header, start = rb.unpack_boot(raw)
+          off, size, chunk, count, table = rb.locate_packed(combined)
+          packed = combined[off:]
+          work = P(tempfile.mkdtemp(prefix="vtc_"))
+          for i, (rel, length) in enumerate(table):
+              comp = work / f"c{i}.bin"; dec = work / f"d{i}.bin"
+              comp.write_bytes(packed[rel:rel + length])
+              rb.tiano(tiano, "-d", comp, dec)
+              dec.rename(work / f"chunk{i:03d}.bin")
+              comp.unlink()
+          fat = work / "fat.img"
+          fat.write_bytes(b"".join((work / f"chunk{i:03d}.bin").read_bytes() for i in range(count))[:size])
+
+          def run(cmd):
+              r = subprocess.run(cmd, capture_output=True, text=True)
+              if r.returncode != 0:
+                  print("CMD FAIL", cmd, r.stdout, r.stderr, flush=True)
+                  raise SystemExit(1)
+              return r.stdout
+
+          addon = work / "gpuaddon.bin"; tc = work / "tc.bin"; toml = work / "toml.txt"
+          run(["mcopy", "-n", "-i", str(fat), "::EFI/UniXNU/Payloads/kernel.macho.gpuaddon", str(addon)])
+          run(["mcopy", "-n", "-i", str(fat), "::EFI/UniXNU/Payloads/kernel.macho.trustcache", str(tc)])
+          run(["mcopy", "-n", "-i", str(fat), "::EFI/UniXNU/unixnu.toml", str(toml)])
+
+          def cdhash(data):
+              ncmds = struct.unpack_from("<I", data, 16)[0]
+              o = 32; cs = None
+              for _ in range(ncmds):
+                  cmd, cmdsize = struct.unpack_from("<II", data, o)
+                  if cmd == 0x1d:
+                      cs = struct.unpack_from("<I", data, o + 8)[0]; break
+                  o += cmdsize
+              assert data[cs:cs+4] == b"\xfa\xde\x0c\xc0"
+              nblob = struct.unpack_from(">I", data, cs + 4)[0]
+              for i in range(nblob):
+                  typ, boff = struct.unpack_from(">II", data, cs + 8 + i * 8)
+                  if typ == 0:
+                      cd = data[cs + boff:]
+                      cdlen = struct.unpack_from(">I", cd, 4)[0]
+                      return hashlib.sha256(cd[:cdlen]).digest()[:20]
+              raise SystemExit("no CodeDirectory")
+
+          a = addon.read_bytes()
+          n = struct.unpack_from("<I", a, 8)[0]
+          at = 24
+          for _ in range(n):
+              plen, mode, fsize, packed = struct.unpack_from("<IIQQ", a, at); at += 24
+              name = a[at:at + plen - 1].decode(); at += (plen + 7) & ~7
+              body = zlib.decompress(a[at:at + packed]); at += (packed + 7) & ~7
+              if name.startswith("lib/libunixnu_"):
+                  print("DYLIB", name, len(body), hashlib.sha256(body).hexdigest(), "cd20", cdhash(body).hex(), flush=True)
+
+          t = tc.read_bytes()
+          cnt, = struct.unpack_from("<I", t, 0)
+          starts = list(struct.unpack_from(f"<{cnt}I", t, 4)) + [len(t)]
+          print("TC", len(t), "modules", cnt, flush=True)
+          mi = 3
+          m = t[starts[mi]:starts[mi + 1]]
+          ver, ident, entries = struct.unpack_from("<I16sI", m)
+          hs = [m[24 + i * 24:44 + i * 24].hex() for i in range(entries)]
+          print("TC MODULE 3", "ver", ver, "ident", ident.hex(), "entries", entries, flush=True)
+          for h in hs:
+              print("TC3", h, flush=True)
+          import uuid as _uuid
+          print("UUID5 MATCH", _uuid.uuid5(_uuid.NAMESPACE_URL, "org.unixnu.owner:" + "".join(hs)).bytes.hex() == ident.hex(), flush=True)
+
+          txt = toml.read_text(errors="replace")
+          for line in txt.splitlines():
+              if "amfi_allow" in line or "aks-sls=3" in line:
+                  print("TOML", line[:200], flush=True)
+          PYEOF
