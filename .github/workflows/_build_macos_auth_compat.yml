@@ -170,12 +170,40 @@ jobs:
           mm.write_text(ms.replace(old_ci, new_ci))
           print("PATCHED unixnu_anisetted.mm client-info -> Mac17,11 / 27.3", flush=True)
 
+          # Dec 2026 GSA alignment (iPASide 1.2.21 / iloader 2.4.7):
+          # - omit X-Apple-I-MD-RINFO from cpd (keep it as an HTTP header)
+          # - send X-Apple-I-SRL-NO matching the board's IOPlatformSerialNumber
+          ac = ROOT / "ios_auth_compat.m"
+          asrc = ac.read_text()
+          old_rinfo = '''                        if ([k isEqualToString:@"X-Apple-I-MD-RINFO"] && [mCpd[k] isKindOfClass:[NSNumber class]]) {
+                            uint64_t rv = rw_anisette_parse_rinfo([(NSString *)v UTF8String]);
+                            unixnu_dict_set_ci(mCpd, k, @(rv));
+                        } else {
+                            unixnu_dict_set_ci(mCpd, k, v);
+                        }'''
+          assert old_rinfo in asrc, "cpd rinfo block not found"
+          asrc = asrc.replace(old_rinfo,
+              '                        if ([k isEqualToString:@"X-Apple-I-MD-RINFO"]) { continue; }\n'
+              '                        unixnu_dict_set_ci(mCpd, k, v);')
+          anchor = '            effAddHdrs = [mHdrs copy];'
+          assert anchor in asrc, "effAddHdrs anchor not found"
+          asrc = asrc.replace(anchor,
+              '            [mHdrs setValue:@"A0SMPFG9QX" forHTTPHeaderField:@"X-Apple-I-SRL-NO"];\n' + anchor)
+          anchor3 = '        if (rinfo.length > 0) [req setValue:rinfo forHTTPHeaderField:@"X-Apple-I-MD-RINFO"];'
+          assert anchor3 in asrc, "align req rinfo anchor not found"
+          asrc = asrc.replace(anchor3,
+              anchor3 + '\n        [req setValue:@"A0SMPFG9QX" forHTTPHeaderField:@"X-Apple-I-SRL-NO"];')
+          ac.write_text(asrc)
+          print("PATCHED ios_auth_compat.m: cpd RINFO omitted + X-Apple-I-SRL-NO", flush=True)
+
           subprocess.run([sys.executable, str(p), str(out), "macos27", "--pagesize", "16384"], check=True)
           report = json.loads((out / "report.json").read_text())
           blob = (out / "lib/libunixnu_akd_baa_compat.dylib").read_bytes()
           assert b"shouldAddBAAV1HeadersWithCompletion" in blob, "BAA hooks missing from final dylib"
           assert b"AKNativeAnisetteService" in blob, "Anisette hooks missing from final dylib"
           assert b"installed 4xx response dump" in blob, "HttpDump hook missing from final dylib"
+          assert b"REQHDR" in blob, "request header dump missing from final dylib"
+          assert b"A0SMPFG9QX" in blob, "X-Apple-I-SRL-NO serial missing from final dylib"
           print("FINAL DYLIB SIZE", len(blob), flush=True)
           print("REPORT", json.dumps(report, indent=2), flush=True)
           print("DYLIB SHA256", sha256_file(out / "lib/libunixnu_akd_baa_compat.dylib"), flush=True)
