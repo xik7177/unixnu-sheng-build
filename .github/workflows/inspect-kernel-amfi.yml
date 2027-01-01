@@ -70,6 +70,8 @@ jobs:
                        b"ids-compat", b"airdrop-compat", b"music-bridge", b"DYLD_INSERT_LIBRARIES="]:
               print("KERNEL_STR", term.decode(), "count", k.count(term), flush=True)
           print("TC HEAD", tc[:64].hex(), flush=True)
+          for h in [b"1ec6fed1dfd8c5cc72544a1c8bd4ea7521c46d9b", b"9711571f0ebe94797340a763bb069de07957cae1", b"570b2a5728b3a7f40673746df25a1330ae670c76", b"97e3ddf66c655893e37f01ccbb0481ffff3e8143"]:
+              print("KERNEL_CDHASH", h.decode(), "k", k.count(h), "tc", tc.count(h), flush=True)
 
           def cdhash(data):
               assert data[:4] == b"\xcf\xfa\xed\xfe", "not a thin Mach-O"
