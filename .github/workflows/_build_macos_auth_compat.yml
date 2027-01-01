@@ -104,11 +104,16 @@ jobs:
                   "-target", triple, "-isysroot", sdk,
                   "-dynamiclib",
                   "-install_name", "/usr/lib/libunixnu_akd_baa_compat.dylib",
-                  "-Wl,-no_inits", "-Wl,-fatal_warnings",
+                  "-Wl,-not_for_dyld_shared_cache", "-Wl,-no_warn_inits",
+                  "-Wl,-fatal_warnings",
                   str(obj_auth), str(obj_baa),
                   "-framework", "Foundation", "-framework", "Security",
                   "-o", str(dylib),
               ], check=True)
+              seg = subprocess.run(["otool", "-l", str(dylib)], check=True,
+                                   capture_output=True, text=True).stdout
+              assert "__mod_init_func" in seg, "ios_auth_compat constructor stripped"
+              assert "__interpose" in seg, "ios_auth_compat interpose section missing"
           '''.replace("__BAA_SRC__", str(baa_src))
           s = s.replace(old, block)
           s = s.replace('dylib_cdhash = codesign_and_hash(dylib, "org.unixnu.ios-auth-compat", args.pagesize)',
