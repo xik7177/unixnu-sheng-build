@@ -1,0 +1,103 @@
+name: build-macos-auth-compat
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: main
+          path: core
+      - uses: actions/checkout@v4
+        with:
+          ref: dsh-dual-oclike
+          path: src
+      - name: Patch build.py for macos27 combined auth compat dylib
+        working-directory: core
+        run: |
+          set -e
+          python3 - <<'PYEOF'
+          from pathlib import Path
+          p = Path('scripts/apple-auth-compat/build.py')
+          s = p.read_text()
+          old = 'choices=("ios27", "ios26", "host")'
+          assert old in s
+          s = s.replace(old, 'choices=("ios27", "ios26", "host", "macos27")')
+          old = 'sdk_name = "macosx" if args.target == "host" else "iphoneos"'
+          assert old in s
+          s = s.replace(old, 'sdk_name = "macosx" if args.target in ("host", "macos27") else "iphoneos"')
+          old = '"host": "arm64-apple-macos",'
+          assert old in s
+          s = s.replace(old, '"host": "arm64-apple-macos",\n        "macos27": "arm64e-apple-macos27.0",')
+          old = 'if args.target != "host":\n            # iOS puts'
+          assert old in s
+          s = s.replace(old, 'if args.target not in ("host", "macos27"):\n            # iOS puts')
+          old = '    dylib = out / "lib/libunixnu_ios_auth_compat.dylib"'
+          assert old in s
+          dylib_block = '''    dylib = out / "lib/libunixnu_akd_baa_compat.dylib"
+    obj_auth = out / "ios_auth_compat.o"
+    obj_baa = out / "AkdBaCompat.o"
+    baa_src = Path("../src/akd_baa_compat/AkdBaCompat.mm").resolve()
+    subprocess.run(
+        [
+            "xcrun", "--sdk", sdk_name, "clang",
+            "-target", triple, "-isysroot", sdk,
+            "-Os", "-fobjc-arc", "-fvisibility=hidden",
+            "-fstack-protector-strong", "-Wall", "-Wextra", "-Werror",
+            "-I", str(ROOT),
+            "-c", str(ROOT / "ios_auth_compat.m"),
+            "-o", str(obj_auth),
+        ],
+        check=True,
+    )
+    subprocess.run(
+        [
+            "xcrun", "--sdk", sdk_name, "clang++",
+            "-std=c++17", "-target", triple, "-isysroot", sdk,
+            "-Os", "-fobjc-arc", "-fvisibility=hidden",
+            "-fstack-protector-strong", "-Wall", "-Wextra", "-Werror",
+            "-c", str(baa_src),
+            "-o", str(obj_baa),
+        ],
+        check=True,
+    )
+    subprocess.run(
+        [
+            "xcrun", "--sdk", sdk_name, "clang++",
+            "-target", triple, "-isysroot", sdk,
+            "-dynamiclib",
+            "-install_name", "/usr/lib/libunixnu_akd_baa_compat.dylib",
+            "-Wl,-no_inits",
+            "-Wl,-fatal_warnings",
+            str(obj_auth), str(obj_baa),
+            "-framework", "Foundation",
+            "-framework", "Security",
+            "-o", str(dylib),
+        ],
+        check=True,
+    )
+'''
+          s = s.replace(old, dylib_block)
+          s = s.replace('dylib_cdhash = codesign_and_hash(dylib, "org.unixnu.ios-auth-compat", args.pagesize)',
+                        'dylib_cdhash = codesign_and_hash(dylib, "org.unixnu.akd-baa-compat", args.pagesize)')
+          s = s.replace('"lib/libunixnu_ios_auth_compat.dylib": sha256_file(dylib),',
+                        '"lib/libunixnu_akd_baa_compat.dylib": sha256_file(dylib),')
+          p.write_text(s)
+          print('PATCHED build.py')
+          PYEOF
+      - name: Build macos27 auth compat suite
+        working-directory: core
+        run: |
+          set -e
+          python3 scripts/apple-auth-compat/build.py "$GITHUB_WORKSPACE/out" macos27 --pagesize 16384
+          ls -l "$GITHUB_WORKSPACE/out/lib" "$GITHUB_WORKSPACE/out/bin" "$GITHUB_WORKSPACE/out/daemons"
+          cat "$GITHUB_WORKSPACE/out/report.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-auth-compat
+          path: out/**
