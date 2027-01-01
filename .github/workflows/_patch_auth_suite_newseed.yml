@@ -83,10 +83,11 @@ jobs:
           adt = bytearray(adt_file.read_bytes())
           old_seed = struct.pack("<Q", 0x00000001)
           new_seed = struct.pack("<Q", 0x6A4087CD)
-          pat = b"unique-chip-id\x00" + struct.pack(">I", 8) + old_seed
+          pat = b"unique-chip-id".ljust(32, b"\x00") + struct.pack("<I", 8) + old_seed
+          rep = b"unique-chip-id".ljust(32, b"\x00") + struct.pack("<I", 8) + new_seed
           print("ADT old seed pattern", pat.hex(), "hits", adt.count(pat), flush=True)
           assert adt.count(pat) == 1, "unique-chip-id property not found once"
-          adt = adt.replace(pat, b"unique-chip-id\x00" + struct.pack(">I", 8) + new_seed)
+          adt = adt.replace(pat, rep)
           adt_file.write_bytes(bytes(adt))
           run(["mcopy", "-o", "-i", str(fatp), str(adt_file), "::" + adt_path])
           check_adt = work / "check_adt.bin"
