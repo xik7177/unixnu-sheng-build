@@ -60,10 +60,10 @@ jobs:
               return r.stdout
 
           kfile = work / "kernel.macho"; tcfile = work / "tc.bin"
-          P("tc.bin").write_bytes(tc)
           run(["mcopy", "-n", "-i", str(fatp), "::EFI/UniXNU/Payloads/kernel.macho", str(kfile)])
           run(["mcopy", "-n", "-i", str(fatp), "::EFI/UniXNU/Payloads/kernel.macho.trustcache", str(tcfile)])
           k = kfile.read_bytes(); tc = tcfile.read_bytes()
+          P("tc.bin").write_bytes(tc)
           print("KERNEL", len(k), "sha256", hashlib.sha256(k).hexdigest(), flush=True)
           print("TC", len(tc), "sha256", hashlib.sha256(tc).hexdigest(), flush=True)
           for term in [b"akd-baa-compat", b"com.apple.akd", b"libunixnu_akd_baa_compat.dylib",
