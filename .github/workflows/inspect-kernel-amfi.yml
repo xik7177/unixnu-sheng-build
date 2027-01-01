@@ -109,5 +109,6 @@ jobs:
                   print("  TC_HITS cd256", tc.count(s256), "cd20", tc.count(s1), "cd20_trunc", tc.count(s256[:20]), flush=True)
           PYEOF
       - uses: actions/upload-artifact@v4
-        with:/n          name: tc-bin
+        with:
+          name: tc-bin
           path: tc.bin
