@@ -2,6 +2,7 @@
 // Compiled only into the combined libunixnu_akd_baa_compat.dylib.
 #include <Foundation/Foundation.h>
 #include <objc/runtime.h>
+#include <objc/message.h>
 #include <dlfcn.h>
 #include <libkern/OSAtomic.h>
 #include <os/log.h>
