@@ -2,9 +2,9 @@
   "built": true,
   "target": "macos27",
   "page_size": 16384,
-  "cdhash": "530b521937d716188b8f9f8d18383557015c38a2",
+  "cdhash": "07bc9de478dac1e4ece8d9b3ee2032b98e352428",
   "anisetted_cdhash": "e378344726d5c5a57a5e2f896a8183b493cabc7d",
   "files": {
-    "lib/libunixnu_akd_baa_compat.dylib": "8684c7214c29a5997e4baf1b07007d287028ac53e504c061c1ee2057b1c231d5"
+    "lib/libunixnu_akd_baa_compat.dylib": "ba215e8a70cfdf8ac431f8e577497311e2c58ed25477f313341809f3dee970a8"
   }
 }
