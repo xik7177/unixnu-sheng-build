@@ -1,0 +1,31 @@
+{
+  "built": true,
+  "target": "macos27",
+  "page_size": 16384,
+  "cdhash": "85d70e17a27047e93d43a5b41cb6106d7366f2c6",
+  "anisetted_cdhash": "4bd338317b36e445be1be154accbc91027675f26",
+  "entitlements": {
+    "bin/unixnu-anisetted": {}
+  },
+  "deps": {
+    "apple_auth": {
+      "repository": "https://github.com/apple-auth/apple-auth.git",
+      "tag": "v0.1.3",
+      "commit": "98c862f7bebc8283a9b87f1578e703f0765dc81d"
+    },
+    "mbedtls": {
+      "version": "3.6.2",
+      "sha256": "8b54fb9bcf4d5a7078028e0520acddefb7900b3e66fec7f7175bb5b7d85ccdca"
+    }
+  },
+  "directories": {
+    "lib": "lib",
+    "daemons": "daemons",
+    "bin": "bin"
+  },
+  "files": {
+    "lib/libunixnu_akd_baa_compat.dylib": "fc5bb775047e0b824255587d51ab2c9dea14d9c58d20c47cc45a4b266b3eb461",
+    "daemons/org.unixnu.anisetted.plist": "2131afe852019393532bad3951c87e44813cc9511d8ec017aa94f2340bf5c61a",
+    "bin/unixnu-anisetted": "7be22657b49335aff151e99100425a6a8ca621237f76a89ca4f50de94139f7fd"
+  }
+}
